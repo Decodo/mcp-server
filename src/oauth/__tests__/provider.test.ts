@@ -3,7 +3,6 @@ import type { Response } from 'express';
 import {
   InvalidGrantError,
   InvalidRequestError,
-  ServerError,
   UnsupportedGrantTypeError,
 } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import type { OAuthClientInformationFull } from '@modelcontextprotocol/sdk/shared/auth.js';
@@ -11,6 +10,7 @@ import type { OAuthBackend } from '../backend';
 import { ClientsStore } from '../clients-store';
 import { CONNECTOR_REDIRECT_URIS } from '../config';
 import {
+  CODE_TTL_MS,
   DecodoOAuthProvider,
   MAX_CODE_CHALLENGE_LENGTH,
   MAX_PENDING_COOKIE_LENGTH,
@@ -46,7 +46,7 @@ const fakeResponse = () => {
   return { res, asResponse: res as unknown as Response };
 };
 
-const setup = (exchange: jest.Mock = jest.fn()) => {
+const setup = (exchange: jest.Mock = jest.fn().mockResolvedValue('sk-live-from-backend')) => {
   const sealer = new Sealer('secret');
   const backend: OAuthBackend & { authorizationUrl: jest.Mock } = {
     authorizationUrl: jest.fn(async ({ state, codeChallenge }) => {
@@ -77,7 +77,7 @@ const setup = (exchange: jest.Mock = jest.fn()) => {
     const { cookie, upstreamState } = await startAuthorization(forClient);
     const { asResponse } = fakeResponse();
     const clientRedirect = new URL(
-      provider.handleCallback({ query: { code: upstreamCode, state: upstreamState }, pendingCookie: cookie, res: asResponse })
+      await provider.handleCallback({ query: { code: upstreamCode, state: upstreamState }, pendingCookie: cookie, res: asResponse })
     );
 
     return clientRedirect.searchParams.get('code') as string;
@@ -169,14 +169,50 @@ describe('DecodoOAuthProvider.handleCallback', () => {
     const { res, asResponse } = fakeResponse();
 
     const redirect = new URL(
-      provider.handleCallback({ query: { code: 'upstream-code', state: upstreamState }, pendingCookie: cookie, res: asResponse })
+      await provider.handleCallback({ query: { code: 'upstream-code', state: upstreamState }, pendingCookie: cookie, res: asResponse })
     );
 
     expect(redirect.origin + redirect.pathname).toBe(params.redirectUri);
     expect(redirect.searchParams.get('state')).toBe(params.state);
     expect(redirect.searchParams.get('code')).toMatch(/^[A-Za-z0-9_-]{60,}$/);
     expect(redirect.searchParams.get('code')).not.toContain('upstream-code');
+    expect(redirect.searchParams.get('code')).not.toContain('sk-live-from-backend');
     expect(res.clearCookie).toHaveBeenCalledWith(PENDING_COOKIE, expect.anything());
+  });
+
+  it('redeems the upstream code right away, with the verifier matching the challenge it sent', async () => {
+    const { backend, approve } = setup();
+    await approve('dashboard-code');
+
+    const [{ code: upstreamCode, codeVerifier }] = (backend.exchange as jest.Mock).mock.calls[0];
+    const [{ codeChallenge }] = backend.authorizationUrl.mock.calls[0];
+    expect(upstreamCode).toBe('dashboard-code');
+    expect(createHash('sha256').update(codeVerifier).digest('base64url')).toBe(codeChallenge);
+  });
+
+  it('sends the client an error instead of a code when the upstream exchange fails', async () => {
+    const exchange = jest.fn();
+    const { provider, startAuthorization } = setup(exchange);
+    const callback = async (failure: TokenExchangeError) => {
+      exchange.mockRejectedValueOnce(failure);
+      const { cookie, upstreamState } = await startAuthorization();
+
+      return new URL(
+        await provider.handleCallback({ query: { code: 'c', state: upstreamState }, pendingCookie: cookie, res: fakeResponse().asResponse })
+      );
+    };
+
+    const refused = await callback(new TokenExchangeError(TOKEN_EXCHANGE_ERROR.INVALID_GRANT, 'spent'));
+    expect(refused.searchParams.get('error')).toBe('access_denied');
+    expect(refused.searchParams.get('state')).toBe(params.state);
+    expect(refused.searchParams.has('code')).toBe(false);
+
+    expect((await callback(new TokenExchangeError(TOKEN_EXCHANGE_ERROR.INVALID_CLIENT, 'wrong client'))).searchParams.get('error')).toBe(
+      'server_error'
+    );
+    expect((await callback(new TokenExchangeError(TOKEN_EXCHANGE_ERROR.SERVER_ERROR, 'down'))).searchParams.get('error')).toBe(
+      'server_error'
+    );
   });
 
   it('forwards a denial as access_denied', async () => {
@@ -184,7 +220,7 @@ describe('DecodoOAuthProvider.handleCallback', () => {
     const { cookie, upstreamState } = await startAuthorization();
 
     const redirect = new URL(
-      provider.handleCallback({ query: { error: 'access_denied', state: upstreamState }, pendingCookie: cookie, res: fakeResponse().asResponse })
+      await provider.handleCallback({ query: { error: 'access_denied', state: upstreamState }, pendingCookie: cookie, res: fakeResponse().asResponse })
     );
 
     expect(redirect.searchParams.get('error')).toBe('access_denied');
@@ -197,7 +233,7 @@ describe('DecodoOAuthProvider.handleCallback', () => {
     const { cookie, upstreamState } = await startAuthorization();
 
     const redirect = new URL(
-      provider.handleCallback({ query: { state: upstreamState }, pendingCookie: cookie, res: fakeResponse().asResponse })
+      await provider.handleCallback({ query: { state: upstreamState }, pendingCookie: cookie, res: fakeResponse().asResponse })
     );
 
     expect(redirect.searchParams.get('error')).toBe('invalid_request');
@@ -208,16 +244,16 @@ describe('DecodoOAuthProvider.handleCallback', () => {
     const { cookie, upstreamState } = await startAuthorization();
     const { asResponse } = fakeResponse();
 
-    expect(() => provider.handleCallback({ query: { code: 'x', state: upstreamState }, res: asResponse })).toThrow(
+    await expect(provider.handleCallback({ query: { code: 'x', state: upstreamState }, res: asResponse })).rejects.toThrow(
       UnknownAuthorizationRequestError
     );
-    expect(() =>
+    await expect(
       provider.handleCallback({ query: { code: 'x', state: 'other-state' }, pendingCookie: cookie, res: asResponse })
-    ).toThrow(UnknownAuthorizationRequestError);
-    expect(() =>
+    ).rejects.toThrow(UnknownAuthorizationRequestError);
+    await expect(
       provider.handleCallback({ query: { code: 'x', state: upstreamState }, pendingCookie: 'garbage', res: asResponse })
-    ).toThrow(UnknownAuthorizationRequestError);
-    expect(() => provider.handleCallback({ query: { code: 'x' }, pendingCookie: cookie, res: asResponse })).toThrow(
+    ).rejects.toThrow(UnknownAuthorizationRequestError);
+    await expect(provider.handleCallback({ query: { code: 'x' }, pendingCookie: cookie, res: asResponse })).rejects.toThrow(
       UnknownAuthorizationRequestError
     );
   });
@@ -233,9 +269,8 @@ describe('DecodoOAuthProvider code exchange', () => {
     await expect(provider.challengeForAuthorizationCode(client, 'unknown')).rejects.toThrow(InvalidGrantError);
   });
 
-  it('redeems the upstream code with the verifier matching the challenge it sent', async () => {
-    const exchange = jest.fn().mockResolvedValue('sk-live-from-backend');
-    const { provider, backend, approve } = setup(exchange);
+  it('issues the key redeemed at the callback', async () => {
+    const { provider, approve } = setup();
     const code = await approve('dashboard-code');
 
     await expect(provider.exchangeAuthorizationCode(client, code, undefined, params.redirectUri)).resolves.toEqual({
@@ -243,36 +278,41 @@ describe('DecodoOAuthProvider code exchange', () => {
       token_type: 'bearer',
       scope: 'scraping',
     });
+  });
 
-    const [{ code: upstreamCode, codeVerifier }] = exchange.mock.calls[0];
-    const [{ codeChallenge }] = backend.authorizationUrl.mock.calls[0];
-    expect(upstreamCode).toBe('dashboard-code');
-    expect(createHash('sha256').update(codeVerifier).digest('base64url')).toBe(codeChallenge);
+  it('accepts a code redeemed minutes after the callback, until it expires', async () => {
+    jest.useFakeTimers({ now: Date.now() });
+
+    try {
+      const { provider, approve } = setup();
+      const late = await approve('a');
+      const expired = await approve('b');
+
+      jest.advanceTimersByTime(5 * 60 * 1000);
+      await expect(provider.exchangeAuthorizationCode(client, late)).resolves.toMatchObject({ access_token: 'sk-live-from-backend' });
+
+      jest.advanceTimersByTime(CODE_TTL_MS);
+      await expect(provider.exchangeAuthorizationCode(client, expired)).rejects.toThrow(InvalidGrantError);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('redeems a code once', async () => {
+    const { provider, approve } = setup();
+    const code = await approve('a');
+
+    await provider.exchangeAuthorizationCode(client, code);
+    await expect(provider.exchangeAuthorizationCode(client, code)).rejects.toThrow(InvalidGrantError);
   });
 
   it('rejects a mismatched redirect_uri or client', async () => {
-    const exchange = jest.fn().mockResolvedValue('key');
-    const { provider, approve } = setup(exchange);
+    const { provider, approve } = setup();
 
     await expect(
       provider.exchangeAuthorizationCode(client, await approve('a'), undefined, 'https://attacker.example/cb')
     ).rejects.toThrow(InvalidGrantError);
     await expect(provider.exchangeAuthorizationCode(otherClient, await approve('b'))).rejects.toThrow(InvalidGrantError);
-    expect(exchange).not.toHaveBeenCalled();
-  });
-
-  it('maps an upstream invalid_grant to invalid_grant and other failures to server_error', async () => {
-    const exchange = jest.fn();
-    const { provider, approve } = setup(exchange);
-
-    exchange.mockRejectedValueOnce(new TokenExchangeError(TOKEN_EXCHANGE_ERROR.INVALID_GRANT, 'spent'));
-    await expect(provider.exchangeAuthorizationCode(client, await approve('a'))).rejects.toThrow(InvalidGrantError);
-
-    exchange.mockRejectedValueOnce(new TokenExchangeError(TOKEN_EXCHANGE_ERROR.INVALID_CLIENT, 'wrong client'));
-    await expect(provider.exchangeAuthorizationCode(client, await approve('b'))).rejects.toThrow(ServerError);
-
-    exchange.mockRejectedValueOnce(new TokenExchangeError(TOKEN_EXCHANGE_ERROR.SERVER_ERROR, 'down'));
-    await expect(provider.exchangeAuthorizationCode(client, await approve('c'))).rejects.toThrow(ServerError);
   });
 
   it('does not support refresh tokens', async () => {

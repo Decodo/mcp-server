@@ -1,6 +1,9 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { CookieOptions, Response } from 'express';
-import type { AuthorizationParams, OAuthServerProvider } from '@modelcontextprotocol/sdk/server/auth/provider.js';
+import type {
+  AuthorizationParams,
+  OAuthServerProvider,
+} from '@modelcontextprotocol/sdk/server/auth/provider.js';
 import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
 import {
   InvalidGrantError,
@@ -9,19 +12,23 @@ import {
   ServerError,
   UnsupportedGrantTypeError,
 } from '@modelcontextprotocol/sdk/server/auth/errors.js';
-import type { OAuthClientInformationFull, OAuthTokens } from '@modelcontextprotocol/sdk/shared/auth.js';
+import type {
+  OAuthClientInformationFull,
+  OAuthTokens,
+} from '@modelcontextprotocol/sdk/shared/auth.js';
 import { log } from '../logger';
 import type { OAuthBackend } from './backend';
 import { MAX_SCOPE_LENGTH } from './clients-store';
 import type { ClientsStore } from './clients-store';
 import type { Sealer } from './sealer';
+import { TtlStore } from './ttl-store';
 import { TOKEN_EXCHANGE_ERROR, TokenExchangeError } from './token-exchange';
 
 export const PENDING_COOKIE = 'decodo_oauth_pending';
 
 const PENDING_TTL_MS = 10 * 60 * 1000;
 
-const CODE_TTL_MS = 60 * 1000;
+export const CODE_TTL_MS = 10 * 60 * 1000;
 
 export const MAX_STATE_LENGTH = 1024;
 
@@ -29,7 +36,12 @@ export const MAX_CODE_CHALLENGE_LENGTH = 128;
 
 export const MAX_PENDING_COOKIE_LENGTH = 3072;
 
-const MAX_CALLBACK_PARAM_LENGTH = { code: 512, state: 256, error: 64, error_description: 512 } as const;
+const MAX_CALLBACK_PARAM_LENGTH = {
+  code: 512,
+  state: 256,
+  error: 64,
+  error_description: 512,
+} as const;
 
 const SEAL = {
   PENDING: 'pending',
@@ -49,9 +61,9 @@ type PendingAuthorization = {
 
 type IssuedAuthorizationCode = Pick<
   PendingAuthorization,
-  'requestId' | 'clientId' | 'redirectUri' | 'codeChallenge' | 'scopes' | 'codeVerifier'
+  'requestId' | 'clientId' | 'redirectUri' | 'codeChallenge' | 'scopes'
 > & {
-  upstreamCode: string;
+  scraperApiKey: string;
 };
 
 export type CallbackQuery = {
@@ -64,7 +76,10 @@ export type CallbackQuery = {
 export const callbackQueryFrom = (query: Record<string, unknown>): CallbackQuery => {
   const picked: CallbackQuery = {};
 
-  for (const [key, max] of Object.entries(MAX_CALLBACK_PARAM_LENGTH) as [keyof CallbackQuery, number][]) {
+  for (const [key, max] of Object.entries(MAX_CALLBACK_PARAM_LENGTH) as [
+    keyof CallbackQuery,
+    number,
+  ][]) {
     const value = query[key];
 
     if (typeof value === 'string' && value.length > 0) {
@@ -82,15 +97,16 @@ export class UnknownAuthorizationRequestError extends Error {
   }
 }
 
-const EXCHANGE_ERROR_TO_OAUTH_ERROR = {
-  [TOKEN_EXCHANGE_ERROR.INVALID_GRANT]: InvalidGrantError,
-  [TOKEN_EXCHANGE_ERROR.INVALID_CLIENT]: ServerError,
-  [TOKEN_EXCHANGE_ERROR.SERVER_ERROR]: ServerError,
+const EXCHANGE_ERROR_TO_AUTHORIZATION_ERROR = {
+  [TOKEN_EXCHANGE_ERROR.INVALID_GRANT]: 'access_denied',
+  [TOKEN_EXCHANGE_ERROR.INVALID_CLIENT]: ServerError.errorCode,
+  [TOKEN_EXCHANGE_ERROR.SERVER_ERROR]: ServerError.errorCode,
 };
 
 const randomToken = (): string => randomBytes(32).toString('base64url');
 
-const pkceChallenge = (verifier: string): string => createHash('sha256').update(verifier).digest('base64url');
+const pkceChallenge = (verifier: string): string =>
+  createHash('sha256').update(verifier).digest('base64url');
 
 export class DecodoOAuthProvider implements OAuthServerProvider {
   readonly clientsStore: ClientsStore;
@@ -102,6 +118,8 @@ export class DecodoOAuthProvider implements OAuthServerProvider {
   private readonly cookieOptions: CookieOptions;
 
   private readonly onTokenIssued?: (scraperApiKey: string) => void;
+
+  private readonly redeemedCodes = new TtlStore<true>(CODE_TTL_MS);
 
   constructor({
     clientsStore,
@@ -129,13 +147,19 @@ export class DecodoOAuthProvider implements OAuthServerProvider {
     };
   }
 
-  async authorize(client: OAuthClientInformationFull, params: AuthorizationParams, res: Response): Promise<void> {
+  async authorize(
+    client: OAuthClientInformationFull,
+    params: AuthorizationParams,
+    res: Response
+  ): Promise<void> {
     if (params.state && params.state.length > MAX_STATE_LENGTH) {
       throw new InvalidRequestError(`state must be at most ${MAX_STATE_LENGTH} characters`);
     }
 
     if (params.codeChallenge.length > MAX_CODE_CHALLENGE_LENGTH) {
-      throw new InvalidRequestError(`code_challenge must be at most ${MAX_CODE_CHALLENGE_LENGTH} characters`);
+      throw new InvalidRequestError(
+        `code_challenge must be at most ${MAX_CODE_CHALLENGE_LENGTH} characters`
+      );
     }
 
     if ((params.scopes ?? []).join(' ').length > MAX_SCOPE_LENGTH) {
@@ -170,8 +194,18 @@ export class DecodoOAuthProvider implements OAuthServerProvider {
     res.redirect(302, url.href);
   }
 
-  handleCallback({ query, pendingCookie, res }: { query: CallbackQuery; pendingCookie?: string; res: Response }): string {
-    const pending = pendingCookie ? this.sealer.unseal<PendingAuthorization>(SEAL.PENDING, pendingCookie) : undefined;
+  async handleCallback({
+    query,
+    pendingCookie,
+    res,
+  }: {
+    query: CallbackQuery;
+    pendingCookie?: string;
+    res: Response;
+  }): Promise<string> {
+    const pending = pendingCookie
+      ? this.sealer.unseal<PendingAuthorization>(SEAL.PENDING, pendingCookie)
+      : undefined;
 
     if (!pending || !query.state || query.state !== pending.state) {
       throw new UnknownAuthorizationRequestError();
@@ -198,14 +232,39 @@ export class DecodoOAuthProvider implements OAuthServerProvider {
       return redirect.href;
     }
 
+    let scraperApiKey: string;
+
+    try {
+      scraperApiKey = await this.backend.exchange({
+        code: query.code,
+        codeVerifier: pending.codeVerifier,
+      });
+    } catch (error) {
+      if (!(error instanceof TokenExchangeError)) {
+        throw error;
+      }
+
+      log('warn', 'oauth.token_exchange.failed', {
+        requestId: pending.requestId,
+        code: error.code,
+        error: error.message,
+      });
+      redirect.searchParams.set('error', EXCHANGE_ERROR_TO_AUTHORIZATION_ERROR[error.code]);
+      redirect.searchParams.set(
+        'error_description',
+        'Decodo could not issue a Scraping API key; try connecting again'
+      );
+
+      return redirect.href;
+    }
+
     const issued: IssuedAuthorizationCode = {
       requestId: pending.requestId,
       clientId: pending.clientId,
       redirectUri: pending.redirectUri,
       codeChallenge: pending.codeChallenge,
       scopes: pending.scopes,
-      codeVerifier: pending.codeVerifier,
-      upstreamCode: query.code,
+      scraperApiKey,
     };
 
     redirect.searchParams.set('code', this.sealer.seal(SEAL.CODE, issued, CODE_TTL_MS));
@@ -215,7 +274,10 @@ export class DecodoOAuthProvider implements OAuthServerProvider {
     return redirect.href;
   }
 
-  async challengeForAuthorizationCode(client: OAuthClientInformationFull, authorizationCode: string): Promise<string> {
+  async challengeForAuthorizationCode(
+    client: OAuthClientInformationFull,
+    authorizationCode: string
+  ): Promise<string> {
     return this.issuedCode(client, authorizationCode).codeChallenge;
   }
 
@@ -231,7 +293,13 @@ export class DecodoOAuthProvider implements OAuthServerProvider {
       throw new InvalidGrantError('redirect_uri does not match the authorization request');
     }
 
-    const scraperApiKey = await this.redeem(issued);
+    if (this.redeemedCodes.get(issued.requestId)) {
+      throw new InvalidGrantError('authorization code has already been used');
+    }
+
+    this.redeemedCodes.set(issued.requestId, true);
+
+    const { scraperApiKey } = issued;
 
     log('info', 'oauth.token.issued', { requestId: issued.requestId, clientId: client.client_id });
     this.onTokenIssued?.(scraperApiKey);
@@ -244,7 +312,9 @@ export class DecodoOAuthProvider implements OAuthServerProvider {
   }
 
   async exchangeRefreshToken(): Promise<OAuthTokens> {
-    throw new UnsupportedGrantTypeError('refresh tokens are not issued; reconnect to get a new key');
+    throw new UnsupportedGrantTypeError(
+      'refresh tokens are not issued; reconnect to get a new key'
+    );
   }
 
   async verifyAccessToken(token: string): Promise<AuthInfo> {
@@ -255,7 +325,10 @@ export class DecodoOAuthProvider implements OAuthServerProvider {
     return { token, clientId: 'unknown', scopes: [] };
   }
 
-  private issuedCode(client: OAuthClientInformationFull, authorizationCode: string): IssuedAuthorizationCode {
+  private issuedCode(
+    client: OAuthClientInformationFull,
+    authorizationCode: string
+  ): IssuedAuthorizationCode {
     const issued = this.sealer.unseal<IssuedAuthorizationCode>(SEAL.CODE, authorizationCode);
 
     if (!issued || issued.clientId !== client.client_id) {
@@ -263,18 +336,5 @@ export class DecodoOAuthProvider implements OAuthServerProvider {
     }
 
     return issued;
-  }
-
-  private async redeem(issued: IssuedAuthorizationCode): Promise<string> {
-    try {
-      return await this.backend.exchange({ code: issued.upstreamCode, codeVerifier: issued.codeVerifier });
-    } catch (error) {
-      if (error instanceof TokenExchangeError) {
-        log('warn', 'oauth.token_exchange.failed', { requestId: issued.requestId, code: error.code, error: error.message });
-        throw new EXCHANGE_ERROR_TO_OAUTH_ERROR[error.code](error.message);
-      }
-
-      throw error;
-    }
   }
 }
