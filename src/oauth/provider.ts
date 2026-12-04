@@ -21,13 +21,13 @@ import type { OAuthBackend } from './backend';
 import { MAX_SCOPE_LENGTH } from './clients-store';
 import type { ClientsStore } from './clients-store';
 import type { Sealer } from './sealer';
-import { TtlStore } from './ttl-store';
 import { TOKEN_EXCHANGE_ERROR, TokenExchangeError } from './token-exchange';
 
 export const PENDING_COOKIE = 'decodo_oauth_pending';
 
 const PENDING_TTL_MS = 10 * 60 * 1000;
 
+// Matches the subscriptions-api exchange code lifetime.
 export const CODE_TTL_MS = 10 * 60 * 1000;
 
 export const MAX_STATE_LENGTH = 1024;
@@ -61,9 +61,9 @@ type PendingAuthorization = {
 
 type IssuedAuthorizationCode = Pick<
   PendingAuthorization,
-  'requestId' | 'clientId' | 'redirectUri' | 'codeChallenge' | 'scopes'
+  'requestId' | 'clientId' | 'redirectUri' | 'codeChallenge' | 'scopes' | 'codeVerifier'
 > & {
-  scraperApiKey: string;
+  upstreamCode: string;
 };
 
 export type CallbackQuery = {
@@ -97,10 +97,10 @@ export class UnknownAuthorizationRequestError extends Error {
   }
 }
 
-const EXCHANGE_ERROR_TO_AUTHORIZATION_ERROR = {
-  [TOKEN_EXCHANGE_ERROR.INVALID_GRANT]: 'access_denied',
-  [TOKEN_EXCHANGE_ERROR.INVALID_CLIENT]: ServerError.errorCode,
-  [TOKEN_EXCHANGE_ERROR.SERVER_ERROR]: ServerError.errorCode,
+const EXCHANGE_ERROR_TO_OAUTH_ERROR = {
+  [TOKEN_EXCHANGE_ERROR.INVALID_GRANT]: InvalidGrantError,
+  [TOKEN_EXCHANGE_ERROR.INVALID_CLIENT]: ServerError,
+  [TOKEN_EXCHANGE_ERROR.SERVER_ERROR]: ServerError,
 };
 
 const randomToken = (): string => randomBytes(32).toString('base64url');
@@ -118,8 +118,6 @@ export class DecodoOAuthProvider implements OAuthServerProvider {
   private readonly cookieOptions: CookieOptions;
 
   private readonly onTokenIssued?: (scraperApiKey: string) => void;
-
-  private readonly redeemedCodes = new TtlStore<true>(CODE_TTL_MS);
 
   constructor({
     clientsStore,
@@ -194,7 +192,7 @@ export class DecodoOAuthProvider implements OAuthServerProvider {
     res.redirect(302, url.href);
   }
 
-  async handleCallback({
+  handleCallback({
     query,
     pendingCookie,
     res,
@@ -202,7 +200,7 @@ export class DecodoOAuthProvider implements OAuthServerProvider {
     query: CallbackQuery;
     pendingCookie?: string;
     res: Response;
-  }): Promise<string> {
+  }): string {
     const pending = pendingCookie
       ? this.sealer.unseal<PendingAuthorization>(SEAL.PENDING, pendingCookie)
       : undefined;
@@ -232,39 +230,14 @@ export class DecodoOAuthProvider implements OAuthServerProvider {
       return redirect.href;
     }
 
-    let scraperApiKey: string;
-
-    try {
-      scraperApiKey = await this.backend.exchange({
-        code: query.code,
-        codeVerifier: pending.codeVerifier,
-      });
-    } catch (error) {
-      if (!(error instanceof TokenExchangeError)) {
-        throw error;
-      }
-
-      log('warn', 'oauth.token_exchange.failed', {
-        requestId: pending.requestId,
-        code: error.code,
-        error: error.message,
-      });
-      redirect.searchParams.set('error', EXCHANGE_ERROR_TO_AUTHORIZATION_ERROR[error.code]);
-      redirect.searchParams.set(
-        'error_description',
-        'Decodo could not issue a Scraping API key; try connecting again'
-      );
-
-      return redirect.href;
-    }
-
     const issued: IssuedAuthorizationCode = {
       requestId: pending.requestId,
       clientId: pending.clientId,
       redirectUri: pending.redirectUri,
       codeChallenge: pending.codeChallenge,
       scopes: pending.scopes,
-      scraperApiKey,
+      codeVerifier: pending.codeVerifier,
+      upstreamCode: query.code,
     };
 
     redirect.searchParams.set('code', this.sealer.seal(SEAL.CODE, issued, CODE_TTL_MS));
@@ -293,13 +266,7 @@ export class DecodoOAuthProvider implements OAuthServerProvider {
       throw new InvalidGrantError('redirect_uri does not match the authorization request');
     }
 
-    if (this.redeemedCodes.get(issued.requestId)) {
-      throw new InvalidGrantError('authorization code has already been used');
-    }
-
-    this.redeemedCodes.set(issued.requestId, true);
-
-    const { scraperApiKey } = issued;
+    const scraperApiKey = await this.redeem(issued);
 
     log('info', 'oauth.token.issued', { requestId: issued.requestId, clientId: client.client_id });
     this.onTokenIssued?.(scraperApiKey);
@@ -336,5 +303,25 @@ export class DecodoOAuthProvider implements OAuthServerProvider {
     }
 
     return issued;
+  }
+
+  private async redeem(issued: IssuedAuthorizationCode): Promise<string> {
+    try {
+      return await this.backend.exchange({
+        code: issued.upstreamCode,
+        codeVerifier: issued.codeVerifier,
+      });
+    } catch (error) {
+      if (error instanceof TokenExchangeError) {
+        log('warn', 'oauth.token_exchange.failed', {
+          requestId: issued.requestId,
+          code: error.code,
+          error: error.message,
+        });
+        throw new EXCHANGE_ERROR_TO_OAUTH_ERROR[error.code](error.message);
+      }
+
+      throw error;
+    }
   }
 }

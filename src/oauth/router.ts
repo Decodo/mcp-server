@@ -100,11 +100,11 @@ export const oauthRouter = ({
     );
   }
 
-  router.get(CALLBACK_PATH, async (req, res) => {
+  router.get(CALLBACK_PATH, (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
 
     try {
-      const redirect = await provider.handleCallback({
+      const redirect = provider.handleCallback({
         query: callbackQueryFrom(req.query),
         pendingCookie: cookieValue(req.headers.cookie, PENDING_COOKIE),
         res,
