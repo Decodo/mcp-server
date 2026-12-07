@@ -81,6 +81,23 @@ describe('registerSurfaceTools', () => {
     ]);
   });
 
+  it('applies limit to the search list under either of its names', async () => {
+    const { handlers, runSurfaceTool } = register();
+    runSurfaceTool.mockResolvedValue({
+      status: 'done',
+      search_results: [{ title: 'a' }, { title: 'b' }],
+      top_stories: [],
+    });
+
+    const reply = await handlers.get('search')!({ query: 'coffee', limit: 1 });
+
+    expect(JSON.parse((reply.content[0] as { text: string }).text)).toEqual({
+      status: 'done',
+      search_results: [{ title: 'a' }],
+      top_stories: [],
+    });
+  });
+
   it('accepts the camelCase input names the tools had before the IR', async () => {
     const { handlers, runSurfaceTool } = register();
     runSurfaceTool.mockResolvedValue({ results: [] });
