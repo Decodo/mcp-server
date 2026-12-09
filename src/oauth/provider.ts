@@ -28,7 +28,7 @@ export const PENDING_COOKIE = 'decodo_oauth_pending';
 const PENDING_TTL_MS = 10 * 60 * 1000;
 
 // Matches the subscriptions-api exchange code lifetime.
-export const CODE_TTL_MS = 10 * 60 * 1000;
+export const CODE_TTL_MS = 5 * 60 * 1000;
 
 export const MAX_STATE_LENGTH = 1024;
 

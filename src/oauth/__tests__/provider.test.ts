@@ -285,7 +285,7 @@ describe('DecodoOAuthProvider code exchange', () => {
       const late = await approve('a');
       const expired = await approve('b');
 
-      jest.advanceTimersByTime(5 * 60 * 1000);
+      jest.advanceTimersByTime(4 * 60 * 1000);
       await expect(provider.exchangeAuthorizationCode(client, late)).resolves.toMatchObject({ access_token: 'key' });
 
       jest.advanceTimersByTime(CODE_TTL_MS);
