@@ -8,7 +8,7 @@ import type { RequestJwtClaims } from '../decodo/request-jwt';
 
 const PENDING_TTL_MS = REQUEST_JWT.LIFETIME_SECONDS * 1000;
 
-const CODE_TTL_MS = 60_000;
+const CODE_TTL_MS = 5 * 60 * 1000;
 
 const CODE_BYTES = 32;
 

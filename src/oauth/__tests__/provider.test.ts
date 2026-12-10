@@ -11,6 +11,7 @@ import type { OAuthBackend } from '../backend';
 import { ClientsStore } from '../clients-store';
 import { CONNECTOR_REDIRECT_URIS } from '../config';
 import {
+  CODE_TTL_MS,
   DecodoOAuthProvider,
   MAX_CODE_CHALLENGE_LENGTH,
   MAX_PENDING_COOKIE_LENGTH,
@@ -273,6 +274,25 @@ describe('DecodoOAuthProvider code exchange', () => {
 
     exchange.mockRejectedValueOnce(new TokenExchangeError(TOKEN_EXCHANGE_ERROR.SERVER_ERROR, 'down'));
     await expect(provider.exchangeAuthorizationCode(client, await approve('c'))).rejects.toThrow(ServerError);
+  });
+
+  it('accepts a code redeemed minutes after the callback, until it expires', async () => {
+    jest.useFakeTimers({ now: Date.now() });
+
+    try {
+      const exchange = jest.fn().mockResolvedValue('key');
+      const { provider, approve } = setup(exchange);
+      const late = await approve('a');
+      const expired = await approve('b');
+
+      jest.advanceTimersByTime(4 * 60 * 1000);
+      await expect(provider.exchangeAuthorizationCode(client, late)).resolves.toMatchObject({ access_token: 'key' });
+
+      jest.advanceTimersByTime(CODE_TTL_MS);
+      await expect(provider.exchangeAuthorizationCode(client, expired)).rejects.toThrow(InvalidGrantError);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('does not support refresh tokens', async () => {
