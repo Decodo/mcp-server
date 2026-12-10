@@ -26,7 +26,7 @@
     "build"
   ],
   "dependencies": {
-    "@decodo/sdk-ts": "^4.1.0",
+    "@decodo/sdk-ts": "^5.1.0",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "cors": "^2.8.5",
     "dotenv": "^16.5.0",

@@ -1,5 +1,5 @@
 {
-  "version": "2.7.0",
+  "version": "2.12.0",
   "apis": {
     "webScrapingApi": {
       "parameters": {},
@@ -1028,7 +1028,8 @@
                 "code": "status_code",
                 "retryable": true
               }
-            ]
+            ],
+            "lists": ["organic", "search_results"]
           }
         },
         {

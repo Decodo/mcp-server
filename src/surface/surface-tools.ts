@@ -1,7 +1,7 @@
 import z from 'zod';
 import type { AnyZodObject, ZodRawShape } from 'zod';
 import { NodeHtmlMarkdown } from 'node-html-markdown';
-import { buildToolInputSchema, limitResult } from '@decodo/sdk-ts';
+import { buildToolInputSchema, limitLists, limitResult } from '@decodo/sdk-ts';
 import type { FlowSchema, IrSurfaceTool } from '@decodo/sdk-ts';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
@@ -30,7 +30,7 @@ type Context = {
 type Extension = {
   inputs?: ZodRawShape;
   run?: (context: Context) => Promise<Content[]>;
-  present?: (data: unknown, args: Args) => Content[];
+  present?: (data: unknown, args: Args, tool: IrSurfaceTool) => Content[];
 };
 
 const MARKDOWN_CHARS = 45_000;
@@ -101,11 +101,8 @@ const presentLinks: Extension['present'] = data =>
     )
   );
 
-const presentSearch: Extension['present'] = (data, { limit }) => {
-  const { organic, ...rest } = data as { organic?: unknown[] };
-
-  return json({ ...rest, organic: organic?.slice(0, limit as number) });
-};
+const presentSearch: Extension['present'] = (data, { limit }, tool) =>
+  json(limitLists(tool.result, data, limit as number));
 
 const EXTENSIONS: Record<string, Extension> = {
   scrape_as_markdown: { inputs: { tokenLimit: zodTokenLimit }, present: presentMarkdown },
@@ -325,7 +322,7 @@ const registerTool = ({
 
       return {
         content: extension.present
-          ? capReply(tool, extension.present(data, input))
+          ? capReply(tool, extension.present(data, input, tool))
           : presentAsIs(tool, data),
       };
     }
