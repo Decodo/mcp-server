@@ -819,6 +819,7 @@
   },
   "surfaces": {
     "mcp": {
+      "instructions": "Retry a page that did not render with headless: 'html'.",
       "tools": [
         {
           "name": "scrape_as_markdown",
@@ -855,10 +856,15 @@
                 "atLeast": 400
               }
             ],
-            "from": "results.0.content"
+            "from": "results.0.content",
+            "hints": {
+              "613": "Call again once with headless: 'html'.",
+              "unrendered": "Call again once with headless: 'html'."
+            }
           },
           "limits": {
-            "maxTextChars": 45000
+            "maxTextChars": 45000,
+            "minTextChars": 200
           }
         },
         {

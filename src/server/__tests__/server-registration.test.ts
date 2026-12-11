@@ -1,4 +1,6 @@
-import { BundledSchema } from '@decodo/sdk-ts';
+import { pathToFileURL } from 'node:url';
+import { join } from 'node:path';
+import { BundledSchema, RemoteSchema } from '@decodo/sdk-ts';
 import { AUTH_TYPE } from '../../auth';
 import type { AuthCredential } from '../../auth';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -32,7 +34,20 @@ describe('Server registration', () => {
   it('creates McpServer with correct name and version', () => {
     new ScraperAPIBaseServer({ auth: testAuth, toolsets: [] });
 
-    expect(McpServer).toHaveBeenCalledWith({ name: 'decodo', version: PACKAGE_VERSION });
+    expect(McpServer).toHaveBeenCalledWith({ name: 'decodo', version: PACKAGE_VERSION }, undefined);
+  });
+
+  it("sends the surface's instructions from the IR", async () => {
+    const schema = await RemoteSchema.load({
+      url: pathToFileURL(join(__dirname, '../../surface/__fixtures__/flows-ir.json')).href,
+    });
+
+    new ScraperAPIBaseServer({ auth: testAuth, toolsets: [], schema });
+
+    expect(McpServer).toHaveBeenCalledWith(
+      { name: 'decodo', version: PACKAGE_VERSION },
+      { instructions: "Retry a page that did not render with headless: 'html'." }
+    );
   });
 
   it('registers every tool of the surface when no toolsets are given', () => {
