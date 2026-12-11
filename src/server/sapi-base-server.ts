@@ -81,11 +81,16 @@ export class ScraperAPIBaseServer {
     integrationHeader?: string;
     schema?: FlowSchema;
   }) {
-    this.server = new McpServer({
-      name: 'decodo',
-      version: PACKAGE_VERSION,
-    });
     const resolved = resolveSurface(schema, integrationHeader);
+    const { instructions } = resolved.surface as IrSurface & { instructions?: string };
+
+    this.server = new McpServer(
+      {
+        name: 'decodo',
+        version: PACKAGE_VERSION,
+      },
+      instructions ? { instructions } : undefined
+    );
 
     if (resolved.name !== integrationHeader || resolved.schema !== schema) {
       logFallback(integrationHeader, resolved, schema);

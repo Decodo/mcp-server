@@ -2,7 +2,11 @@ import { BundledSchema } from '@decodo/sdk-ts';
 import type { IrSurfaceTool } from '@decodo/sdk-ts';
 import { AUTH_TYPE } from '../../auth';
 import type { AuthCredential } from '../../auth';
-import { API_KEY_REQUIRED_MESSAGE, ScraperApiClient } from '../scraper-api-client';
+import {
+  API_KEY_REQUIRED_MESSAGE,
+  ScrapeResultError,
+  ScraperApiClient,
+} from '../scraper-api-client';
 
 const client = new ScraperApiClient({ maxRetries: 1, delayMs: 0 });
 
@@ -110,10 +114,11 @@ describe('ScraperApiClient.runSurfaceTool', () => {
     });
 
     it('returns the first result content on both transports', async () => {
-      respondWith(() => scrapeResponse({ title: 'Example' }));
+      respondWith(() => scrapeResponse({ title: 'Example' }, 203));
 
-      await expect(scrape()).resolves.toEqual({ title: 'Example' });
-      await expect(scrape(apiKeyAuth)).resolves.toEqual({ title: 'Example' });
+      const reply = { data: { title: 'Example' }, siteStatus: 203 };
+      await expect(scrape()).resolves.toEqual(reply);
+      await expect(scrape(apiKeyAuth)).resolves.toEqual(reply);
     });
   });
 
@@ -207,9 +212,13 @@ describe('ScraperApiClient.runSurfaceTool', () => {
         })
       );
 
-      await expect(scrape()).rejects.toThrow(
+      const failure = scrape();
+
+      await expect(failure).rejects.toThrow(
         'Scraper API request failed (613): We were not able to scrape the target.'
       );
+      await expect(failure).rejects.toBeInstanceOf(ScrapeResultError);
+      await expect(failure).rejects.toMatchObject({ code: '613' });
     });
 
     it('re-throws unexpected errors as-is', async () => {
@@ -225,7 +234,7 @@ describe('ScraperApiClient.runSurfaceTool', () => {
       respondOnceWith(() => jsonResponse({ status: 503, body: { message: 'Unavailable' } }));
       respondOnceWith(() => scrapeResponse('ok'));
 
-      await expect(scrape()).resolves.toBe('ok');
+      await expect(scrape()).resolves.toEqual({ data: 'ok', siteStatus: 200 });
       expect(mockFetch).toHaveBeenCalledTimes(2);
     });
 
@@ -233,7 +242,7 @@ describe('ScraperApiClient.runSurfaceTool', () => {
       mockFetch.mockRejectedValueOnce(networkError('ETIMEDOUT'));
       respondOnceWith(() => scrapeResponse('ok'));
 
-      await expect(scrape()).resolves.toBe('ok');
+      await expect(scrape()).resolves.toEqual({ data: 'ok', siteStatus: 200 });
       expect(mockFetch).toHaveBeenCalledTimes(2);
     });
 
@@ -303,7 +312,7 @@ describe('ScraperApiClient.runSurfaceTool', () => {
           tool: tool('crawl_status'),
           args: { crawl_id: 'crawl-1' },
         })
-      ).resolves.toEqual(crawlStatus);
+      ).resolves.toEqual({ data: crawlStatus, siteStatus: null });
       expect(lastRequest().url).toBe('https://data.decodo.com/v1/crawl/crawl-1/status');
     });
 

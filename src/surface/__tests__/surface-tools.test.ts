@@ -7,13 +7,15 @@ import type { FlowSchema, IrSurfaceTool } from '@decodo/sdk-ts';
 import { AUTH_TYPE } from '../../auth';
 import type { AuthCredential } from '../../auth';
 import { TOOLSET } from '../../constants';
-import { ScraperApiClient } from '../../clients/scraper-api-client';
+import { ScrapeResultError, ScraperApiClient } from '../../clients/scraper-api-client';
 import { registerSurfaceTools } from '../surface-tools';
 
 type Handler = (input: Record<string, unknown>, extra?: unknown) => Promise<{ content: unknown[] }>;
 
 const FIXTURE_URL = pathToFileURL(join(__dirname, '../__fixtures__/flows-ir.json')).href;
 const apiKey: AuthCredential = { type: AUTH_TYPE.API_KEY, value: 'key' };
+const PARAGRAPH = 'Decodo returns the page as Markdown. '.repeat(8).trim();
+const apiReply = (data: unknown, siteStatus: number | null = 200) => ({ data, siteStatus });
 
 let schema: FlowSchema;
 let surface: IrSurfaceTool[];
@@ -62,7 +64,7 @@ describe('registerSurfaceTools', () => {
 
   it('adds client-only inputs and keeps them out of the API request', async () => {
     const { handlers, configs, runSurfaceTool } = register();
-    runSurfaceTool.mockResolvedValue({ organic: [{ title: 'a' }, { title: 'b' }] });
+    runSurfaceTool.mockResolvedValue(apiReply({ organic: [{ title: 'a' }, { title: 'b' }] }));
 
     const reply = await handlers.get('search')!({ query: 'coffee', limit: 1 });
 
@@ -83,11 +85,13 @@ describe('registerSurfaceTools', () => {
 
   it('applies limit to the search list under either of its names', async () => {
     const { handlers, runSurfaceTool } = register();
-    runSurfaceTool.mockResolvedValue({
-      status: 'done',
-      search_results: [{ title: 'a' }, { title: 'b' }],
-      top_stories: [],
-    });
+    runSurfaceTool.mockResolvedValue(
+      apiReply({
+        status: 'done',
+        search_results: [{ title: 'a' }, { title: 'b' }],
+        top_stories: [],
+      })
+    );
 
     const reply = await handlers.get('search')!({ query: 'coffee', limit: 1 });
 
@@ -100,7 +104,7 @@ describe('registerSurfaceTools', () => {
 
   it('accepts the camelCase input names the tools had before the IR', async () => {
     const { handlers, runSurfaceTool } = register();
-    runSurfaceTool.mockResolvedValue({ results: [] });
+    runSurfaceTool.mockResolvedValue(apiReply({ results: [] }));
 
     await handlers.get('map')!({
       url: 'https://a.com',
@@ -123,7 +127,7 @@ describe('registerSurfaceTools', () => {
     const sapiClient = new ScraperApiClient({ schema });
     jest
       .spyOn(sapiClient, 'runSurfaceTool')
-      .mockResolvedValue({ results: { organic: [{ title: 'x'.repeat(100) }] } });
+      .mockResolvedValue(apiReply({ results: { organic: [{ title: 'x'.repeat(100) }] } }));
     registerSurfaceTools({
       server: { registerTool: (_: string, __: unknown, h: Handler) => (handler = h) } as never,
       sapiClient,
@@ -166,16 +170,107 @@ describe('registerSurfaceTools', () => {
     expect(configs.get('crawl_status')!.annotations).toMatchObject({ readOnlyHint: true });
   });
 
-  it('turns HTML into Markdown for scrape_as_markdown', async () => {
+  it("turns HTML into Markdown for scrape_as_markdown and gives the target site's status", async () => {
     const { handlers, runSurfaceTool } = register();
-    runSurfaceTool.mockResolvedValue('<h1>Title</h1>');
+    runSurfaceTool.mockResolvedValue(apiReply(`<h1>Title</h1><p>${PARAGRAPH}</p>`, 203));
 
     const reply = await handlers.get('scrape_as_markdown')!({ url: 'https://example.com' });
 
-    expect(reply.content).toEqual([
-      { type: 'text', text: 'Full website content retrieved.' },
-      { type: 'text', text: '# Title' },
-    ]);
+    expect(reply).toEqual({
+      content: [
+        { type: 'text', text: 'Target site answered with HTTP 203.' },
+        { type: 'text', text: `# Title\n\n${PARAGRAPH}` },
+      ],
+    });
+  });
+
+  it.each([
+    [
+      'empty',
+      '<html><body><div id="root"></div><script>app()</script></body></html>',
+      'came back empty',
+    ],
+    ['short', '<p>Access denied</p>', 'has only 13 visible characters'],
+    ['raw HTML', `<html><body>${'x'.repeat(300)}`, 'came back as raw HTML'],
+  ])('flags a %s page as an error with the IR hint', async (_, html, problem) => {
+    const { handlers, runSurfaceTool } = register();
+    runSurfaceTool.mockResolvedValue(apiReply(html));
+    const translate =
+      problem === 'came back as raw HTML'
+        ? jest.spyOn(NodeHtmlMarkdown, 'translate').mockImplementation(() => {
+            throw new Error('bad html');
+          })
+        : undefined;
+
+    const reply = await handlers.get('scrape_as_markdown')!({ url: 'https://example.com' });
+    translate?.mockRestore();
+
+    expect(reply).toMatchObject({ isError: true });
+    expect(reply.content[0]).toEqual({
+      type: 'text',
+      text: expect.stringContaining(`HTTP 200. The page ${problem}`),
+    });
+    expect((reply.content[0] as { text: string }).text).toContain("headless: 'html'");
+  });
+
+  it('keeps a short page in the error so the agent can still use it', async () => {
+    const { handlers, runSurfaceTool } = register();
+    runSurfaceTool.mockResolvedValue(apiReply('<p>Access denied</p>'));
+
+    const reply = await handlers.get('scrape_as_markdown')!({ url: 'https://example.com' });
+
+    expect(reply.content.at(-1)).toEqual({ type: 'text', text: 'Access denied' });
+  });
+
+  it('adds the IR hint for an unrendered page', async () => {
+    const { handlers, runSurfaceTool } = register();
+    runSurfaceTool.mockResolvedValue(apiReply(''));
+
+    const reply = await handlers.get('scrape_as_markdown')!({ url: 'https://example.com' });
+
+    expect(reply).toEqual({
+      isError: true,
+      content: [
+        {
+          type: 'text',
+          text: "Target site answered with HTTP 200. The page came back empty. Call again once with headless: 'html'.",
+        },
+      ],
+    });
+  });
+
+  it('adds the IR hint to a 613 failure', async () => {
+    const { handlers, runSurfaceTool } = register();
+    runSurfaceTool.mockRejectedValue(
+      new ScrapeResultError(
+        'Scraper API request failed (613): not able to scrape the target',
+        '613'
+      )
+    );
+
+    const reply = await handlers.get('scrape_as_markdown')!({ url: 'https://example.com' });
+
+    expect(reply).toEqual({
+      isError: true,
+      content: [
+        {
+          type: 'text',
+          text:
+            'Scraper API request failed (613): not able to scrape the target. ' +
+            "Call again once with headless: 'html'.",
+        },
+      ],
+    });
+  });
+
+  it('lets a failure with no IR hint through unchanged', async () => {
+    const { handlers, runSurfaceTool } = register();
+    const failure = new ScrapeResultError('Scraper API request failed (404): gone', '404');
+    runSurfaceTool.mockRejectedValue(failure);
+
+    await expect(handlers.get('scrape_as_markdown')!({ url: 'https://example.com' })).rejects.toBe(
+      failure
+    );
   });
 
   it.each([0, -100, 1.5])('rejects tokenLimit %p', async tokenLimit => {
@@ -189,7 +284,7 @@ describe('registerSurfaceTools', () => {
 
   it('cuts the Markdown to tokenLimit and says how long it was', async () => {
     const { handlers, runSurfaceTool } = register();
-    runSurfaceTool.mockResolvedValue(`<p>${'a'.repeat(100)}</p>`);
+    runSurfaceTool.mockResolvedValue(apiReply(`<p>${'a '.repeat(150)}</p>`));
 
     const reply = await handlers.get('scrape_as_markdown')!({
       url: 'https://example.com',
@@ -199,9 +294,11 @@ describe('registerSurfaceTools', () => {
     expect(reply.content).toEqual([
       {
         type: 'text',
-        text: 'Truncated to 10 of 100 characters. Call again with a higher tokenLimit to get more.',
+        text:
+          'Target site answered with HTTP 200. Truncated to 10 of 300 characters. ' +
+          'Call again with a higher tokenLimit to get more.',
       },
-      { type: 'text', text: 'a'.repeat(10) },
+      { type: 'text', text: 'a '.repeat(5) },
     ]);
     expect(runSurfaceTool).toHaveBeenCalledWith(
       expect.objectContaining({ args: { url: 'https://example.com' } })
@@ -213,7 +310,7 @@ describe('registerSurfaceTools', () => {
     const translate = jest.spyOn(NodeHtmlMarkdown, 'translate').mockImplementation(() => {
       throw new Error('bad html');
     });
-    runSurfaceTool.mockResolvedValue('<p>raw</p>');
+    runSurfaceTool.mockResolvedValue(apiReply('<p>raw</p>'));
 
     const reply = await handlers.get('scrape_as_markdown')!({ url: 'https://example.com' });
     translate.mockRestore();
@@ -223,9 +320,11 @@ describe('registerSurfaceTools', () => {
 
   it('lists only the URLs a map found', async () => {
     const { handlers, runSurfaceTool } = register();
-    runSurfaceTool.mockResolvedValue({
-      results: [{ content: { links: [{ url: 'https://a.com/1' }, { url: 'https://a.com/2' }] } }],
-    });
+    runSurfaceTool.mockResolvedValue(
+      apiReply({
+        results: [{ content: { links: [{ url: 'https://a.com/1' }, { url: 'https://a.com/2' }] } }],
+      })
+    );
 
     const reply = await handlers.get('map')!({ url: 'https://a.com' });
 
@@ -236,9 +335,11 @@ describe('registerSurfaceTools', () => {
 
   it('drops long, rarely useful fields anywhere in a parsed page', async () => {
     const { handlers, runSurfaceTool } = register();
-    runSurfaceTool.mockResolvedValue({
-      results: { organic: [{ title: 'a', images: ['x'] }], images: ['y'], factoids: [] },
-    });
+    runSurfaceTool.mockResolvedValue(
+      apiReply({
+        results: { organic: [{ title: 'a', images: ['x'] }], images: ['y'], factoids: [] },
+      })
+    );
 
     const reply = await handlers.get('google_search')!({ query: 'coffee' });
 
@@ -300,7 +401,7 @@ describe('registerSurfaceTools', () => {
     const bundled = BundledSchema.shared;
     const walmart = bundled.getSurface('mcp')!.tools.find(tool => tool.name === 'walmart_search')!;
     const sapiClient = new ScraperApiClient({ schema: bundled });
-    const runSurfaceTool = jest.spyOn(sapiClient, 'runSurfaceTool').mockResolvedValue({});
+    const runSurfaceTool = jest.spyOn(sapiClient, 'runSurfaceTool').mockResolvedValue(apiReply({}));
     let handler: Handler | undefined;
     registerSurfaceTools({
       server: { registerTool: (_: string, __: unknown, h: Handler) => (handler = h) } as never,
@@ -346,7 +447,7 @@ describe('tools without an extension', () => {
     const { handler, runSurfaceTool } = registerOne(
       unknownTool({ limits: { maxTextChars: 3, maxResultChars: 1000 } })
     );
-    runSurfaceTool.mockResolvedValue({ answer: 'abcdef' });
+    runSurfaceTool.mockResolvedValue(apiReply({ answer: 'abcdef' }));
 
     const reply = await handler({ query: 'coffee' });
 
@@ -361,7 +462,7 @@ describe('tools without an extension', () => {
       ...surface.find(tool => tool.name === 'screenshot')!,
       name: 'full_page_screenshot',
     });
-    runSurfaceTool.mockResolvedValue('iVBORw0KGgo=');
+    runSurfaceTool.mockResolvedValue(apiReply('iVBORw0KGgo='));
 
     const reply = await handler({ url: 'https://example.com' });
 

@@ -336,6 +336,18 @@ The server exposes the following tools:
 | `bing_search`          | Scrapes Bing Search results.                                                               | Search Bing for laptop reviews.                                                |
 | `chatgpt`              | Sends a single prompt to ChatGPT and returns its answer (no conversation history).         | Ask ChatGPT to explain quantum computing in simple terms.                      |
 
+### Empty and blocked pages
+
+`scrape_as_markdown` returns the target site's HTTP status with every page. A page that comes
+back empty, as raw HTML, or under the tool's minimum visible characters (200), or a `613`
+failure (the API could not scrape the target), is returned as a tool error with the next step
+to try: `headless: 'html'` first, then `geo` for a country domain, then one more attempt before
+reporting the page as unreadable. A short page's content stays in the error, so an agent can
+still use a page that really is that short.
+
+The minimum, the next-step hints and the scraping rules the server sends every client as MCP
+server instructions all come from the Decodo IR, so connector users get them without a skill.
+
 ## Parameters
 
 Tools and their inputs are generated from the Decodo IR, so inputs use the API's own names. The

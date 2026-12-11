@@ -2,10 +2,11 @@ import z from 'zod';
 import type { AnyZodObject, ZodRawShape } from 'zod';
 import { NodeHtmlMarkdown } from 'node-html-markdown';
 import { buildToolInputSchema, limitLists, limitResult } from '@decodo/sdk-ts';
-import type { FlowSchema, IrSurfaceTool } from '@decodo/sdk-ts';
+import type { FlowSchema, IrResult, IrSurfaceLimits, IrSurfaceTool } from '@decodo/sdk-ts';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
 import type { AuthCredential } from '../auth';
+import { ScrapeResultError } from '../clients/scraper-api-client';
 import type { ScraperApiClient } from '../clients/scraper-api-client';
 import { TOOLSET } from '../constants';
 import { log } from '../logger';
@@ -16,7 +17,17 @@ import { jsonSchemaToZodShape } from './json-schema-to-zod';
 
 type Content = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
 
+type Reply = { content: Content[]; isError?: true };
+
 type Args = Record<string, unknown>;
+
+type HintedTool = IrSurfaceTool & {
+  result?: IrResult & { hints?: Record<string, string> };
+  limits?: IrSurfaceLimits & { minTextChars?: number };
+};
+
+const hintFor = (tool: IrSurfaceTool, code: string): string | undefined =>
+  (tool as HintedTool).result?.hints?.[code];
 
 type Context = {
   sapiClient: ScraperApiClient;
@@ -30,7 +41,7 @@ type Context = {
 type Extension = {
   inputs?: ZodRawShape;
   run?: (context: Context) => Promise<Content[]>;
-  present?: (data: unknown, args: Args, tool: IrSurfaceTool) => Content[];
+  present?: (data: unknown, args: Args, tool: IrSurfaceTool, siteStatus: number | null) => Reply;
 };
 
 const MARKDOWN_CHARS = 45_000;
@@ -60,13 +71,13 @@ const withoutKeys = (value: unknown, keys: ReadonlySet<string>): unknown => {
 
 const dropping =
   (...keys: string[]): Extension['present'] =>
-  data =>
-    json(withoutKeys(data, new Set(keys)));
+  data => ({ content: json(withoutKeys(data, new Set(keys))) });
 
 const picking =
   (...keys: string[]): Extension['present'] =>
-  data =>
-    json(isRecord(data) ? Object.fromEntries(keys.map(key => [key, data[key]])) : data);
+  data => ({
+    content: json(isRecord(data) ? Object.fromEntries(keys.map(key => [key, data[key]])) : data),
+  });
 
 const toMarkdown = (html: string): string => {
   try {
@@ -76,33 +87,101 @@ const toMarkdown = (html: string): string => {
   }
 };
 
-const presentMarkdown: Extension['present'] = (data, { tokenLimit }) => {
-  const markdown = toMarkdown(String(data ?? ''));
-  const limit = (tokenLimit as number | undefined) || MARKDOWN_CHARS;
+const visibleText = (markdown: string): string =>
+  markdown
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/<[^>]*>/g, '')
+    .replace(/[\s#*_`>|~=-]+/g, ' ')
+    .trim();
 
-  if (markdown.length <= limit) {
-    return [...text('Full website content retrieved.'), ...text(markdown)];
+const looksLikeHtml = (markdown: string): boolean =>
+  /^\s*<(!doctype|[a-z][a-z0-9-]*)[\s>/]/i.test(markdown);
+
+const statusLine = (siteStatus: number | null): string =>
+  siteStatus === null ? 'Page retrieved.' : `Target site answered with HTTP ${siteStatus}.`;
+
+const unrenderedPage = (markdown: string, minChars: number): string | undefined => {
+  if (looksLikeHtml(markdown)) {
+    return 'came back as raw HTML';
   }
 
-  return [
-    ...text(
-      `Truncated to ${limit} of ${markdown.length} characters. Call again with a higher tokenLimit to get more.`
-    ),
-    ...text(markdown.slice(0, limit)),
-  ];
+  const visible = visibleText(markdown).length;
+
+  if (visible === 0) {
+    return 'came back empty';
+  }
+
+  if (visible < minChars) {
+    return `has only ${visible} visible characters, so it is likely a block page or did not render`;
+  }
+
+  return undefined;
+};
+
+const presentMarkdown: Extension['present'] = (data, args, tool, siteStatus) => {
+  const markdown = toMarkdown(String(data ?? ''));
+  const limit = (args.tokenLimit as number | undefined) || MARKDOWN_CHARS;
+  const minChars = (tool as HintedTool).limits?.minTextChars;
+  const problem = minChars === undefined ? undefined : unrenderedPage(markdown, minChars);
+
+  if (problem) {
+    const hint = hintFor(tool, 'unrendered');
+    const notice = [`${statusLine(siteStatus)} The page ${problem}.`, hint]
+      .filter(Boolean)
+      .join(' ');
+
+    return {
+      isError: true,
+      content: markdown.trim()
+        ? [
+            ...text(`${notice} If the content below is the whole page you expected, use it.`),
+            ...text(markdown.slice(0, limit)),
+          ]
+        : text(notice),
+    };
+  }
+
+  if (markdown.length <= limit) {
+    return { content: [...text(statusLine(siteStatus)), ...text(markdown)] };
+  }
+
+  return {
+    content: [
+      ...text(
+        `${statusLine(siteStatus)} Truncated to ${limit} of ${markdown.length} characters. ` +
+          'Call again with a higher tokenLimit to get more.'
+      ),
+      ...text(markdown.slice(0, limit)),
+    ],
+  };
+};
+
+const hintedFailure = (tool: IrSurfaceTool, error: unknown): Reply | undefined => {
+  if (!(error instanceof ScrapeResultError)) {
+    return undefined;
+  }
+
+  const hint = hintFor(tool, error.code);
+
+  return hint
+    ? { isError: true, content: text(`${error.message.replace(/\.?$/, '.')} ${hint}`) }
+    : undefined;
 };
 
 type MapResponse = { results?: { content?: { links?: { url: string }[] } }[] };
 
-const presentLinks: Extension['present'] = data =>
-  json(
+const presentLinks: Extension['present'] = data => ({
+  content: json(
     ((data as MapResponse).results ?? []).flatMap(
       result => result.content?.links?.map(link => link.url) ?? []
     )
-  );
+  ),
+});
 
-const presentSearch: Extension['present'] = (data, { limit }, tool) =>
-  json(limitLists(tool.result, data, limit as number));
+const presentSearch: Extension['present'] = (data, { limit }, tool) => ({
+  content: json(limitLists(tool.result, data, limit as number)),
+});
 
 const EXTENSIONS: Record<string, Extension> = {
   scrape_as_markdown: { inputs: { tokenLimit: zodTokenLimit }, present: presentMarkdown },
@@ -318,13 +397,27 @@ const registerTool = ({
       const args = Object.fromEntries(
         Object.entries(input).filter(([name]) => !clientOnly.includes(name))
       );
-      const data = await sapiClient.runSurfaceTool({ auth, tool, args, extra });
+      let reply;
 
-      return {
-        content: extension.present
-          ? capReply(tool, extension.present(data, input, tool))
-          : presentAsIs(tool, data),
-      };
+      try {
+        reply = await sapiClient.runSurfaceTool({ auth, tool, args, extra });
+      } catch (error) {
+        const failure = hintedFailure(tool, error);
+
+        if (failure) {
+          return failure;
+        }
+
+        throw error;
+      }
+
+      if (!extension.present) {
+        return { content: presentAsIs(tool, reply.data) };
+      }
+
+      const presented = extension.present(reply.data, input, tool, reply.siteStatus);
+
+      return { ...presented, content: capReply(tool, presented.content) };
     }
   );
 };
