@@ -345,8 +345,9 @@ to try: `headless: 'html'` first, then `geo` for a country domain, then one more
 reporting the page as unreadable. A short page's content stays in the error, so an agent can
 still use a page that really is that short.
 
-The minimum, the next-step hints and the scraping rules the server sends every client as MCP
-server instructions all come from the Decodo IR, so connector users get them without a skill.
+The minimum, the next-step hints and the scraping rules the server sends as MCP server
+instructions all come from the Decodo IR, so connector users get them without a skill. The rules
+are sent only when a `web` tool is listed, so `toolsets=search` gets none.
 
 ## Parameters
 

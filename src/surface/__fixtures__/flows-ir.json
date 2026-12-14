@@ -819,7 +819,9 @@
   },
   "surfaces": {
     "mcp": {
-      "instructions": "Retry a page that did not render with headless: 'html'.",
+      "instructions": {
+        "web": "Retry a page that did not render with headless: 'html'."
+      },
       "tools": [
         {
           "name": "scrape_as_markdown",

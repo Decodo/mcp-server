@@ -79,30 +79,34 @@ const picking =
     content: json(isRecord(data) ? Object.fromEntries(keys.map(key => [key, data[key]])) : data),
   });
 
-const toMarkdown = (html: string): string => {
+const toMarkdown = (html: string): { markdown: string; converted: boolean } => {
   try {
-    return NodeHtmlMarkdown.translate(html, {});
+    return { markdown: NodeHtmlMarkdown.translate(html, {}), converted: true };
   } catch {
-    return html;
+    return { markdown: html, converted: false };
   }
 };
 
 const visibleText = (markdown: string): string =>
   markdown
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/<[^>]*>/g, '')
-    .replace(/[\s#*_`>|~=-]+/g, ' ')
+    .replace(/\]\([^()\n]*\)/g, ']')
+    .replace(/!\[[^[\]]*\]/g, '')
+    .replace(/<[^<>]*>/g, '')
+    .replace(/[\s#*_`>|~=[\]-]+/g, ' ')
     .trim();
 
-const looksLikeHtml = (markdown: string): boolean =>
-  /^\s*<(!doctype|[a-z][a-z0-9-]*)[\s>/]/i.test(markdown);
+const looksLikeHtml = (text: string): boolean =>
+  /^\s*<(!doctype|[a-z][a-z0-9-]*)[\s>/]/i.test(text);
 
 const statusLine = (siteStatus: number | null): string =>
   siteStatus === null ? 'Page retrieved.' : `Target site answered with HTTP ${siteStatus}.`;
 
-const unrenderedPage = (markdown: string, minChars: number): string | undefined => {
-  if (looksLikeHtml(markdown)) {
+const unrenderedPage = (
+  markdown: string,
+  converted: boolean,
+  minChars: number
+): string | undefined => {
+  if (!converted && looksLikeHtml(markdown)) {
     return 'came back as raw HTML';
   }
 
@@ -120,10 +124,11 @@ const unrenderedPage = (markdown: string, minChars: number): string | undefined 
 };
 
 const presentMarkdown: Extension['present'] = (data, args, tool, siteStatus) => {
-  const markdown = toMarkdown(String(data ?? ''));
+  const { markdown, converted } = toMarkdown(String(data ?? ''));
   const limit = (args.tokenLimit as number | undefined) || MARKDOWN_CHARS;
   const minChars = (tool as HintedTool).limits?.minTextChars;
-  const problem = minChars === undefined ? undefined : unrenderedPage(markdown, minChars);
+  const problem =
+    minChars === undefined ? undefined : unrenderedPage(markdown, converted, minChars);
 
   if (problem) {
     const hint = hintFor(tool, 'unrendered');

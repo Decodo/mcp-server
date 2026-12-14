@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { RegisteredTool } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { BundledSchema } from '@decodo/sdk-ts';
-import type { FlowSchema, IrSurface } from '@decodo/sdk-ts';
+import type { FlowSchema, IrSurface, IrSurfaceTool } from '@decodo/sdk-ts';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import type { AuthCredential } from '../auth';
 import { ScraperApiClient } from '../clients/scraper-api-client';
@@ -29,6 +29,20 @@ const resolveSurface = (
   }
 
   throw new Error(`The Decodo IR has no "${DEFAULT_SURFACE}" surface to build tools from.`);
+};
+
+type InstructedSurface = IrSurface & { instructions?: Record<string, string> };
+
+const instructionsFor = (
+  surface: InstructedSurface,
+  isListed: (tool: IrSurfaceTool) => boolean
+): string | undefined => {
+  const groups = new Set(surface.tools.filter(isListed).map(tool => tool.group));
+  const texts = Object.entries(surface.instructions ?? {})
+    .filter(([group, text]) => groups.has(group) && typeof text === 'string')
+    .map(([, text]) => text);
+
+  return texts.length > 0 ? texts.join('\n\n') : undefined;
 };
 
 const loggedFallbacks = new Set<string>();
@@ -82,7 +96,11 @@ export class ScraperAPIBaseServer {
     schema?: FlowSchema;
   }) {
     const resolved = resolveSurface(schema, integrationHeader);
-    const { instructions } = resolved.surface as IrSurface & { instructions?: string };
+    const isListed = (tool: IrSurfaceTool) =>
+      (toolsets.length === 0 || toolsets.includes(tool.group as TOOLSET)) &&
+      !hiddenTools.has(tool.name) &&
+      (visibleTools === undefined || visibleTools.has(tool.name));
+    const instructions = instructionsFor(resolved.surface, isListed);
 
     this.server = new McpServer(
       {

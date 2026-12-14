@@ -37,17 +37,28 @@ describe('Server registration', () => {
     expect(McpServer).toHaveBeenCalledWith({ name: 'decodo', version: PACKAGE_VERSION }, undefined);
   });
 
-  it("sends the surface's instructions from the IR", async () => {
-    const schema = await RemoteSchema.load({
-      url: pathToFileURL(join(__dirname, '../../surface/__fixtures__/flows-ir.json')).href,
+  describe('instructions from the IR', () => {
+    const INSTRUCTIONS = "Retry a page that did not render with headless: 'html'.";
+    const fixture = () =>
+      RemoteSchema.load({
+        url: pathToFileURL(join(__dirname, '../../surface/__fixtures__/flows-ir.json')).href,
+      });
+    const sent = () => (McpServer as unknown as jest.Mock).mock.calls[0][1];
+
+    it("sends a tool group's instructions when one of its tools is listed", async () => {
+      new ScraperAPIBaseServer({ auth: testAuth, toolsets: [], schema: await fixture() });
+
+      expect(sent()).toEqual({ instructions: INSTRUCTIONS });
     });
 
-    new ScraperAPIBaseServer({ auth: testAuth, toolsets: [], schema });
+    it.each([
+      ['its toolset is not chosen', { toolsets: [TOOLSET.SEARCH] }],
+      ['none of its tools is visible', { toolsets: [], visibleTools: new Set(['search']) }],
+    ])('leaves them out when %s', async (_, options) => {
+      new ScraperAPIBaseServer({ auth: testAuth, schema: await fixture(), ...options });
 
-    expect(McpServer).toHaveBeenCalledWith(
-      { name: 'decodo', version: PACKAGE_VERSION },
-      { instructions: "Retry a page that did not render with headless: 'html'." }
-    );
+      expect(sent()).toBeUndefined();
+    });
   });
 
   it('registers every tool of the surface when no toolsets are given', () => {

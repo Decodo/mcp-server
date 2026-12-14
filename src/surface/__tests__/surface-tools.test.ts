@@ -213,6 +213,61 @@ describe('registerSurfaceTools', () => {
     expect((reply.content[0] as { text: string }).text).toContain("headless: 'html'");
   });
 
+  it('does not take a page that starts with a tag written as text for raw HTML', async () => {
+    const { handlers, runSurfaceTool } = register();
+    runSurfaceTool.mockResolvedValue(apiReply(`<p>&lt;div&gt; ${PARAGRAPH}</p>`));
+
+    const reply = await handlers.get('scrape_as_markdown')!({ url: 'https://example.com' });
+
+    expect(reply).toEqual({
+      content: [
+        { type: 'text', text: 'Target site answered with HTTP 200.' },
+        { type: 'text', text: `<div> ${PARAGRAPH}` },
+      ],
+    });
+  });
+
+  it.each([
+    [
+      'link titles',
+      `<a href="/a" title="${'t'.repeat(300)}">Home</a>`,
+      'has only 4 visible characters',
+    ],
+    [
+      'image alt text',
+      `<img src="/a.png" alt="${'a'.repeat(300)}"><p>Hi</p>`,
+      'has only 2 visible characters',
+    ],
+    [
+      'an inline image',
+      `<img src="data:image/png;base64,${'A'.repeat(50_000)}"><p>Loading</p>`,
+      'has only 7 visible characters',
+    ],
+  ])('does not count %s as visible text', async (_, html, problem) => {
+    const { handlers, runSurfaceTool } = register();
+    runSurfaceTool.mockResolvedValue(apiReply(html));
+
+    const reply = await handlers.get('scrape_as_markdown')!({ url: 'https://example.com' });
+
+    expect((reply.content[0] as { text: string }).text).toContain(problem);
+  });
+
+  it.each(['<', '[', '![', '](', '[a]('])(
+    'checks a page that repeats %p a million times without stalling',
+    async run => {
+      const { handlers, runSurfaceTool } = register();
+      const page = run.repeat(1_000_000 / run.length);
+      const translate = jest.spyOn(NodeHtmlMarkdown, 'translate').mockReturnValue(page);
+      runSurfaceTool.mockResolvedValue(apiReply('<p>page</p>'));
+
+      const started = Date.now();
+      await handlers.get('scrape_as_markdown')!({ url: 'https://example.com' });
+      translate.mockRestore();
+
+      expect(Date.now() - started).toBeLessThan(1000);
+    }
+  );
+
   it('keeps a short page in the error so the agent can still use it', async () => {
     const { handlers, runSurfaceTool } = register();
     runSurfaceTool.mockResolvedValue(apiReply('<p>Access denied</p>'));
