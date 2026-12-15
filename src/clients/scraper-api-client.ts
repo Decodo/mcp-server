@@ -68,6 +68,18 @@ const readSurfaceResult = (tool: IrSurfaceTool, response: unknown): unknown => {
 
 export type AuthenticationErrorListener = (auth: AuthCredential) => void;
 
+export type SurfaceToolReply = { data: unknown; siteStatus: number | null };
+
+export class ScrapeResultError extends Error {
+  readonly code: string;
+
+  constructor(message: string, code: string) {
+    super(message);
+    this.name = 'ScrapeResultError';
+    this.code = code;
+  }
+}
+
 export class ScraperApiClient {
   maxRetries: number;
 
@@ -151,7 +163,10 @@ export class ScraperApiClient {
         latency_ms: latencyMs,
       });
 
-      return new Error(`Scraper API request failed (${error.code}): ${message}`);
+      return new ScrapeResultError(
+        `Scraper API request failed (${error.code}): ${message}`,
+        error.code
+      );
     }
 
     const errorCode = error instanceof TimeoutError ? 'ETIMEDOUT' : getNetworkErrorCode(error);
@@ -306,7 +321,7 @@ export class ScraperApiClient {
     tool: IrSurfaceTool;
     args: Record<string, unknown>;
     extra?: ProgressExtra;
-  }): Promise<unknown> => {
+  }): Promise<SurfaceToolReply> => {
     const flow = this.schema.getFlow(tool.flow);
     const isCall = !tool.step && flow?.pattern === 'call';
     const isScrape = isCall && flow?.run === 'scrapePage';
@@ -315,7 +330,12 @@ export class ScraperApiClient {
     const common = { auth, target, extra, ...(startsWork && { maxRetries: 0 }) };
 
     if (!isCall) {
-      return this.dataApiRequest({ ...common, call: api => runTool(api.flows, tool, args) });
+      const data = await this.dataApiRequest({
+        ...common,
+        call: api => runTool(api.flows, tool, args),
+      });
+
+      return { data, siteStatus: null };
     }
 
     if (auth.type !== AUTH_TYPE.API_KEY && !isScrape) {
@@ -327,7 +347,7 @@ export class ScraperApiClient {
         ? runTool(api.flows, { ...tool, result: undefined }, args)
         : api.scrape(buildToolRequest(tool, args) as unknown as ScrapeRequest);
 
-    const { result } = await this.request({
+    const { response, result } = await this.request({
       ...common,
       call: async api => {
         const response = await send(api);
@@ -337,6 +357,6 @@ export class ScraperApiClient {
       upstreamStatus: ({ response }) => firstStatusCode(response),
     });
 
-    return result;
+    return { data: result, siteStatus: firstStatusCode(response) };
   };
 }
