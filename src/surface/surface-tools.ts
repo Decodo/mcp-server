@@ -1,7 +1,7 @@
 import z from 'zod';
 import type { AnyZodObject, ZodRawShape } from 'zod';
 import { NodeHtmlMarkdown } from 'node-html-markdown';
-import { buildToolInputSchema, limitLists, limitResult } from '@decodo/sdk-ts';
+import { buildToolInputSchema, buildToolRequest, limitLists, limitResult } from '@decodo/sdk-ts';
 import type { FlowSchema, IrResult, IrSurfaceLimits, IrSurfaceTool } from '@decodo/sdk-ts';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
@@ -98,6 +98,17 @@ const visibleText = (markdown: string): string =>
 const looksLikeHtml = (text: string): boolean =>
   /^\s*<(!doctype|[a-z][a-z0-9-]*)[\s>/]/i.test(text);
 
+const looksLikeHtmlDocument = (text: string): boolean =>
+  /^\s*(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)*<(!doctype|html|head|body)[\s>]/i.test(text);
+
+const pageMarkdown = (
+  page: string,
+  isMarkdown: boolean
+): { markdown: string; converted: boolean } =>
+  isMarkdown && !looksLikeHtmlDocument(page)
+    ? { markdown: page, converted: true }
+    : toMarkdown(page);
+
 const statusLine = (siteStatus: number | null): string =>
   siteStatus === null ? 'Page retrieved.' : `Target site answered with HTTP ${siteStatus}.`;
 
@@ -124,7 +135,10 @@ const unrenderedPage = (
 };
 
 const presentMarkdown: Extension['present'] = (data, args, tool, siteStatus) => {
-  const { markdown, converted } = toMarkdown(String(data ?? ''));
+  const { markdown, converted } = pageMarkdown(
+    String(data ?? ''),
+    buildToolRequest(tool, args).markdown === true
+  );
   const limit = (args.tokenLimit as number | undefined) || MARKDOWN_CHARS;
   const minChars = (tool as HintedTool).limits?.minTextChars;
   const problem =
@@ -331,6 +345,32 @@ class LegacyInputs extends z.ZodObject<ZodRawShape> {
   }
 }
 
+// markdown: true is added here, not in the IR, because released servers read the same IR:
+// - Released servers (2.0.x) send the IR request as is, get HTML back and convert it with
+//   node-html-markdown. If the IR asked for Markdown, they would convert Markdown and mangle it.
+// - Newer versions get converted MD from SAPI, converting only when the API sends HTML anyway.
+
+const ASKS_FOR_MARKDOWN = new Set(['scrape_as_markdown']);
+
+const withServerFixed = new WeakMap<IrSurfaceTool, IrSurfaceTool>();
+
+const withServerFixedValues = (tool: IrSurfaceTool): IrSurfaceTool => {
+  if (!ASKS_FOR_MARKDOWN.has(tool.name)) {
+    return tool;
+  }
+
+  const cached = withServerFixed.get(tool);
+
+  if (cached) {
+    return cached;
+  }
+
+  const changed = { ...tool, fixed: { ...tool.fixed, markdown: true } };
+  withServerFixed.set(tool, changed);
+
+  return changed;
+};
+
 const builtTools = new WeakMap<FlowSchema, Map<IrSurfaceTool, BuiltTool>>();
 const reportedSkips = new WeakMap<FlowSchema, Set<string>>();
 
@@ -448,7 +488,7 @@ export const registerSurfaceTools = ({
 
   for (const tool of shown) {
     try {
-      registerTool({ server, sapiClient, auth, schema, tool });
+      registerTool({ server, sapiClient, auth, schema, tool: withServerFixedValues(tool) });
     } catch (error) {
       reportSkip(schema, tool, error);
     }
