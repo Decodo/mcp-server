@@ -7,6 +7,7 @@ import {
   readResult,
   ResultError,
   runTool,
+  Target,
   TimeoutError,
 } from '@decodo/sdk-ts';
 import type { FlowSchema, IrSurfaceTool, ScrapeRequest, WebScrapingApi } from '@decodo/sdk-ts';
@@ -28,6 +29,28 @@ import {
 } from './retry';
 
 const REQUEST_TIMEOUT_MS = 180_000;
+const CREDENTIAL_PROBE_TIMEOUT_MS = 3_000;
+const CREDENTIAL_PROBE_URL = 'https://does-not-exist.decodo.com';
+
+export const CREDENTIAL_VERDICT = {
+  ACCEPTED: 'accepted',
+  REJECTED: 'rejected',
+  INCONCLUSIVE: 'inconclusive',
+} as const;
+
+export type CredentialVerdict = (typeof CREDENTIAL_VERDICT)[keyof typeof CREDENTIAL_VERDICT];
+
+const verdictFromProbeError = (error: unknown): CredentialVerdict => {
+  if (error instanceof AuthenticationError) {
+    return CREDENTIAL_VERDICT.REJECTED;
+  }
+
+  if (error instanceof DecodoError && error.statusCode !== 429 && error.statusCode < 500) {
+    return CREDENTIAL_VERDICT.ACCEPTED;
+  }
+
+  return CREDENTIAL_VERDICT.INCONCLUSIVE;
+};
 
 export const API_KEY_REQUIRED_MESSAGE =
   'This tool needs a Decodo API key; Basic authentication tokens cannot use the Web Data API. ' +
@@ -202,6 +225,44 @@ export class ScraperApiClient {
       ? { apiKey: auth.value, baseUrl: this.hosts.dataApi }
       : { token: auth.value, baseUrl: this.hosts.scraperApi };
 
+  private webScrapingApi = (auth: AuthCredential, timeoutMs = REQUEST_TIMEOUT_MS): WebScrapingApi =>
+    new DecodoClient({
+      webScrapingApi: {
+        ...this.sdkTransport(auth),
+        integrationHeader: this.integrationHeader,
+      },
+      timeoutMs,
+      schema: this.schema,
+    }).webScrapingApi;
+
+  probeCredential = async (auth: AuthCredential): Promise<CredentialVerdict> => {
+    const startMs = Date.now();
+    let verdict: CredentialVerdict = CREDENTIAL_VERDICT.ACCEPTED;
+    let failure: unknown;
+
+    try {
+      await this.webScrapingApi(auth, CREDENTIAL_PROBE_TIMEOUT_MS).scrape({
+        target: Target.Universal,
+        url: CREDENTIAL_PROBE_URL,
+      });
+    } catch (error) {
+      failure = error;
+      verdict = verdictFromProbeError(error);
+    }
+
+    const errorCode = failure instanceof TimeoutError ? 'ETIMEDOUT' : getNetworkErrorCode(failure);
+
+    log(verdict === CREDENTIAL_VERDICT.INCONCLUSIVE ? 'warn' : 'info', 'credential_probe', {
+      outcome: verdict,
+      auth_type: auth.type,
+      upstream_status: failure instanceof DecodoError ? failure.statusCode : null,
+      error_code: errorCode ?? null,
+      latency_ms: Date.now() - startMs,
+    });
+
+    return verdict;
+  };
+
   private request = async <R>({
     auth,
     target,
@@ -218,14 +279,7 @@ export class ScraperApiClient {
 
       notifier.startWaitingNotifications(WAITING_INITIAL_DELAY_MS, WAITING_INTERVAL_MS);
 
-      const { webScrapingApi } = new DecodoClient({
-        webScrapingApi: {
-          ...this.sdkTransport(auth),
-          integrationHeader: this.integrationHeader,
-        },
-        timeoutMs: REQUEST_TIMEOUT_MS,
-        schema: this.schema,
-      });
+      const webScrapingApi = this.webScrapingApi(auth);
 
       let lastError: unknown;
 
