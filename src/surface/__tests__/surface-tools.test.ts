@@ -90,7 +90,7 @@ describe('registerSurfaceTools', () => {
       apiReply({
         status: 'done',
         search_results: [{ title: 'a' }, { title: 'b' }],
-        top_stories: [],
+        related_searches: [],
       })
     );
 
@@ -99,7 +99,7 @@ describe('registerSurfaceTools', () => {
     expect(JSON.parse((reply.content[0] as { text: string }).text)).toEqual({
       status: 'done',
       search_results: [{ title: 'a' }],
-      top_stories: [],
+      related_searches: [],
     });
   });
 
