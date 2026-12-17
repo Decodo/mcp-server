@@ -2,14 +2,17 @@ import cors from 'cors';
 import express from 'express';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { credentialFromAuthHeader, credentialFromValue } from '../auth';
+import { ScraperApiClient } from '../clients/scraper-api-client';
 import { createOAuth } from '../oauth';
 import { AI_PATH, CLAUDE_PATH, MCP_PATH } from '../oauth/config';
 import type { OAuthConfig } from '../oauth';
 import { resolveToolsets } from '../utils';
 import { CLAUDE_TOOLS } from './claude-tools';
 import { corsOptions } from './cors';
+import { CredentialVerifier } from './credential-verifier';
+import type { CredentialProbe } from './credential-verifier';
 import { RevokedCredentials } from './revoked-credentials';
-import { ScraperAPIHttpServer } from './sapi-http-server';
+import { HOSTED_INTEGRATION_HEADER, ScraperAPIHttpServer } from './sapi-http-server';
 import {
   buildServerCard,
   SERVER_CARD_CACHE_CONTROL,
@@ -33,6 +36,8 @@ export const createApp = ({
   oauth: oauthConfig,
   trustProxy = false,
   revokedCredentials = new RevokedCredentials(),
+  probeCredential = new ScraperApiClient({ integrationHeader: HOSTED_INTEGRATION_HEADER })
+    .probeCredential,
   hiddenTools = new Set(),
   schema,
   fetch,
@@ -40,11 +45,13 @@ export const createApp = ({
   oauth: OAuthConfig;
   trustProxy?: TrustProxy;
   revokedCredentials?: RevokedCredentials;
+  probeCredential?: CredentialProbe;
   hiddenTools?: ReadonlySet<string>;
   schema?: () => FlowSchema;
   fetch?: FetchLike;
 }): express.Express => {
   const app = express();
+  const credentialVerifier = new CredentialVerifier(revokedCredentials, probeCredential);
   const oauth = createOAuth(oauthConfig, {
     fetch,
     onTokenIssued: scraperApiKey => {
@@ -103,7 +110,13 @@ export const createApp = ({
         return;
       }
 
-      if (revokedCredentials.has(credential)) {
+      const rejected = await credentialVerifier.isRejected(credential);
+
+      if (res.closed) {
+        return;
+      }
+
+      if (rejected) {
         res.set('WWW-Authenticate', wwwAuthenticate(resourceMetadataUrl, 'invalid_token'));
         res.status(401).send('The Scraping API rejected this credential; sign in again');
         return;

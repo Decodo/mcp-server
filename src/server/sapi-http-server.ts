@@ -6,6 +6,8 @@ import type { AuthenticationErrorListener } from '../clients/scraper-api-client'
 import { ScraperAPIBaseServer } from './sapi-base-server';
 import { TOOLSET } from '../constants';
 
+export const HOSTED_INTEGRATION_HEADER = 'mcp-hosted';
+
 export class ScraperAPIHttpServer extends ScraperAPIBaseServer {
   server: McpServer;
 
@@ -32,7 +34,7 @@ export class ScraperAPIHttpServer extends ScraperAPIBaseServer {
       hiddenTools,
       visibleTools,
       onAuthenticationError,
-      integrationHeader: 'mcp-hosted',
+      integrationHeader: HOSTED_INTEGRATION_HEADER,
       schema,
     });
   }
