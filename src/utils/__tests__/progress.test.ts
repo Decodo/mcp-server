@@ -171,6 +171,123 @@ describe('ProgressNotifier', () => {
     });
   });
 
+  describe('waiting notifications', () => {
+    const INITIAL_DELAY_MS = 3000;
+    const INTERVAL_MS = 5000;
+
+    const createNotifier = () => {
+      const sendNotification = jest.fn().mockResolvedValue(undefined);
+      const notifier = new ProgressNotifier({
+        signal: new AbortController().signal,
+        requestId: 'req-123',
+        sendNotification,
+        sendRequest: jest.fn(),
+        _meta: { progressToken: 'token-456' },
+      });
+
+      return { notifier, sendNotification };
+    };
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it('sends after the initial delay and then on every interval', () => {
+      const { notifier, sendNotification } = createNotifier();
+
+      notifier.startWaitingNotifications(INITIAL_DELAY_MS, INTERVAL_MS);
+
+      jest.advanceTimersByTime(INITIAL_DELAY_MS - 1);
+      expect(sendNotification).not.toHaveBeenCalled();
+
+      jest.advanceTimersByTime(1);
+      expect(sendNotification).toHaveBeenCalledTimes(1);
+
+      jest.advanceTimersByTime(INTERVAL_MS);
+      expect(sendNotification).toHaveBeenCalledTimes(2);
+
+      notifier.stopWaitingNotifications();
+    });
+
+    it('leaves no timers when stopped before the initial delay', () => {
+      const { notifier, sendNotification } = createNotifier();
+
+      notifier.startWaitingNotifications(INITIAL_DELAY_MS, INTERVAL_MS);
+      jest.advanceTimersByTime(INITIAL_DELAY_MS - 1);
+      notifier.stopWaitingNotifications();
+
+      expect(jest.getTimerCount()).toBe(0);
+
+      jest.advanceTimersByTime(60_000);
+      expect(sendNotification).not.toHaveBeenCalled();
+    });
+
+    it('leaves no timers when stopped after the initial delay', () => {
+      const { notifier, sendNotification } = createNotifier();
+
+      notifier.startWaitingNotifications(INITIAL_DELAY_MS, INTERVAL_MS);
+      jest.advanceTimersByTime(INITIAL_DELAY_MS);
+      expect(sendNotification).toHaveBeenCalledTimes(1);
+
+      notifier.stopWaitingNotifications();
+
+      expect(jest.getTimerCount()).toBe(0);
+
+      jest.advanceTimersByTime(60_000);
+      expect(sendNotification).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not restart after being stopped', () => {
+      const { notifier, sendNotification } = createNotifier();
+
+      notifier.startWaitingNotifications(INITIAL_DELAY_MS, INTERVAL_MS);
+      notifier.stopWaitingNotifications();
+      notifier.startWaitingNotifications(INITIAL_DELAY_MS, INTERVAL_MS);
+
+      expect(jest.getTimerCount()).toBe(0);
+
+      jest.advanceTimersByTime(60_000);
+      expect(sendNotification).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['while the initial delay is pending', INITIAL_DELAY_MS - 1],
+      ['while the interval is running', INITIAL_DELAY_MS],
+    ])('ignores a second start %s', (_, elapsedMs) => {
+      const { notifier } = createNotifier();
+
+      notifier.startWaitingNotifications(INITIAL_DELAY_MS, INTERVAL_MS);
+      jest.advanceTimersByTime(elapsedMs);
+      notifier.startWaitingNotifications(INITIAL_DELAY_MS, INTERVAL_MS);
+
+      expect(jest.getTimerCount()).toBe(1);
+
+      notifier.stopWaitingNotifications();
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('allows stop without start and repeated stops', () => {
+      const { notifier } = createNotifier();
+
+      expect(() => {
+        notifier.stopWaitingNotifications();
+        notifier.stopWaitingNotifications();
+      }).not.toThrow();
+    });
+
+    it('does not schedule anything without a progress token', () => {
+      const notifier = new ProgressNotifier(undefined);
+
+      notifier.startWaitingNotifications(INITIAL_DELAY_MS, INTERVAL_MS);
+
+      expect(jest.getTimerCount()).toBe(0);
+    });
+  });
+
   describe('getElapsedMs', () => {
     it('returns elapsed time since construction', async () => {
       jest.useFakeTimers();

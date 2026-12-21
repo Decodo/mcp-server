@@ -212,7 +212,11 @@ export class ProgressNotifier {
 
   private progressToken?: string | number;
 
+  private waitingTimeoutId?: NodeJS.Timeout;
+
   private waitingIntervalId?: NodeJS.Timeout;
+
+  private waitingStopped = false;
 
   constructor(extra?: ProgressExtra) {
     this.extra = extra;
@@ -255,11 +259,15 @@ export class ProgressNotifier {
   }
 
   startWaitingNotifications(initialDelayMs: number = 3000, intervalMs: number = 5000): void {
-    if (!this.canSendProgress()) {
+    const alreadyStarted = this.waitingTimeoutId || this.waitingIntervalId;
+
+    if (!this.canSendProgress() || this.waitingStopped || alreadyStarted) {
       return;
     }
 
-    setTimeout(() => {
+    this.waitingTimeoutId = setTimeout(() => {
+      this.waitingTimeoutId = undefined;
+
       this.notify(getRandomWaitingWord());
 
       this.waitingIntervalId = setInterval(() => {
@@ -269,10 +277,13 @@ export class ProgressNotifier {
   }
 
   stopWaitingNotifications(): void {
-    if (this.waitingIntervalId) {
-      clearInterval(this.waitingIntervalId);
-      this.waitingIntervalId = undefined;
-    }
+    this.waitingStopped = true;
+
+    clearTimeout(this.waitingTimeoutId);
+    this.waitingTimeoutId = undefined;
+
+    clearInterval(this.waitingIntervalId);
+    this.waitingIntervalId = undefined;
   }
 
   getElapsedMs(): number {
