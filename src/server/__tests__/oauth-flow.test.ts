@@ -7,6 +7,7 @@ import type { OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { OAuthClientInformationMixed, OAuthTokens } from '@modelcontextprotocol/sdk/shared/auth.js';
 import { AUTH_TYPE } from '../../auth';
+import { CREDENTIAL_VERDICT } from '../../clients/scraper-api-client';
 import { OAUTH_BACKEND, oauthConfigFromEnv } from '../../oauth';
 import { cookieValue } from '../../oauth/cookies';
 import { PENDING_COOKIE } from '../../oauth/provider';
@@ -145,6 +146,7 @@ describe('OAuth against the mock backend', () => {
         port
       ),
       revokedCredentials,
+      probeCredential: async () => CREDENTIAL_VERDICT.ACCEPTED,
     });
     server = await new Promise(resolve => {
       const listening = app.listen(port, () => resolve(listening));

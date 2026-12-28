@@ -4,6 +4,7 @@ import { AUTH_TYPE } from '../../auth';
 import type { AuthCredential } from '../../auth';
 import {
   API_KEY_REQUIRED_MESSAGE,
+  CREDENTIAL_VERDICT,
   ScrapeResultError,
   ScraperApiClient,
 } from '../scraper-api-client';
@@ -408,5 +409,155 @@ describe('ScraperApiClient.runSurfaceTool', () => {
         upstream_status: 200,
       });
     });
+  });
+});
+
+describe('ScraperApiClient.probeCredential', () => {
+  const probeFailure = { status: 'error', message: 'Request processing failed' };
+
+  it.each([
+    ['an API key', apiKeyAuth, 'https://data.decodo.com/v1/scrape', `Bearer ${apiKeyValue}`],
+    ['a basic token', auth, 'https://scraper-api.decodo.com/v2/scrape', `Basic ${tokenValue}`],
+  ])(
+    'scrapes a host that never resolves with %s on its own API',
+    async (_name, credential, url, authorization) => {
+      respondWith(() => jsonResponse({ status: 400, body: probeFailure }));
+
+      await new ScraperApiClient({ integrationHeader: 'mcp-hosted' }).probeCredential(credential);
+
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(lastRequest().url).toBe(url);
+      expect(lastRequest().init.headers).toMatchObject({
+        Authorization: authorization,
+        'x-integration': 'mcp-hosted',
+      });
+      expect(requestBody()).toEqual({
+        target: 'universal',
+        url: 'https://does-not-exist.decodo.com',
+      });
+    }
+  );
+
+  it('sends the probe to the configured hosts', async () => {
+    respondWith(() => jsonResponse({ status: 400, body: probeFailure }));
+    const staged = new ScraperApiClient({
+      hosts: { dataApi: 'https://stage-data.example', scraperApi: 'https://stage-sapi.example' },
+    });
+
+    await staged.probeCredential(apiKeyAuth);
+    expect(lastRequest().url).toBe('https://stage-data.example/v1/scrape');
+
+    await staged.probeCredential(auth);
+    expect(lastRequest().url).toBe('https://stage-sapi.example/v2/scrape');
+  });
+
+  it.each([401, 403])('reads %i as the API rejecting the credential', async status => {
+    respondWith(() => jsonResponse({ status, body: { message: 'Invalid credentials' } }));
+
+    await expect(client.probeCredential(apiKeyAuth)).resolves.toBe(CREDENTIAL_VERDICT.REJECTED);
+  });
+
+  it.each([400, 404, 422])('reads %i as the API accepting the credential', async status => {
+    respondWith(() => jsonResponse({ status, body: probeFailure }));
+
+    await expect(client.probeCredential(apiKeyAuth)).resolves.toBe(CREDENTIAL_VERDICT.ACCEPTED);
+  });
+
+  it('reads a scrape that fails inside a 200 response as accepting the credential', async () => {
+    respondWith(() => scrapeResponse('', 613));
+
+    await expect(client.probeCredential(auth)).resolves.toBe(CREDENTIAL_VERDICT.ACCEPTED);
+  });
+
+  it.each([429, 500, 502, 503])('takes no verdict from %i', async status => {
+    respondWith(() => jsonResponse({ status, body: { message: 'Try again later' } }));
+
+    await expect(client.probeCredential(apiKeyAuth)).resolves.toBe(
+      CREDENTIAL_VERDICT.INCONCLUSIVE
+    );
+  });
+
+  it('takes no verdict from a network failure', async () => {
+    mockFetch.mockRejectedValue(networkError('ECONNRESET'));
+
+    await expect(client.probeCredential(apiKeyAuth)).resolves.toBe(
+      CREDENTIAL_VERDICT.INCONCLUSIVE
+    );
+  });
+
+  it('takes no verdict from an invalid configured host instead of throwing', async () => {
+    const misconfigured = new ScraperApiClient({ hosts: { dataApi: 'not a url' } });
+
+    await expect(misconfigured.probeCredential(apiKeyAuth)).resolves.toBe(
+      CREDENTIAL_VERDICT.INCONCLUSIVE
+    );
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('does not retry', async () => {
+    respondWith(() => jsonResponse({ status: 503, body: { message: 'Unavailable' } }));
+
+    await client.probeCredential(apiKeyAuth);
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not report the credential to the tool-call authentication listener', async () => {
+    const onAuthenticationError = jest.fn();
+    respondWith(() => jsonResponse({ status: 401, body: { message: 'Invalid credentials' } }));
+
+    await new ScraperApiClient({ onAuthenticationError }).probeCredential(apiKeyAuth);
+
+    expect(onAuthenticationError).not.toHaveBeenCalled();
+  });
+
+  describe('timeout', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it('gives up after three seconds without a verdict', async () => {
+      mockFetch.mockImplementation(
+        (_url: string, init: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            init.signal?.addEventListener('abort', () =>
+              reject(new DOMException('This operation was aborted', 'AbortError'))
+            );
+          })
+      );
+      const settled = jest.fn();
+      const probe = client.probeCredential(apiKeyAuth).then(verdict => {
+        settled();
+        return verdict;
+      });
+
+      await jest.advanceTimersByTimeAsync(2_999);
+      expect(settled).not.toHaveBeenCalled();
+
+      await jest.advanceTimersByTimeAsync(1);
+      await expect(probe).resolves.toBe(CREDENTIAL_VERDICT.INCONCLUSIVE);
+    });
+  });
+
+  it('logs the outcome without the credential', async () => {
+    const write = jest.spyOn(process.stderr, 'write').mockReturnValue(true);
+    respondWith(() => jsonResponse({ status: 401, body: { message: 'Invalid credentials' } }));
+
+    await client.probeCredential(apiKeyAuth);
+
+    const line = String(write.mock.calls.at(-1)?.[0]);
+    write.mockRestore();
+
+    expect(JSON.parse(line)).toMatchObject({
+      event: 'credential_probe',
+      outcome: 'rejected',
+      auth_type: 'apiKey',
+      upstream_status: 401,
+    });
+    expect(line).not.toContain(apiKeyValue);
   });
 });

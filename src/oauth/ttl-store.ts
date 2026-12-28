@@ -8,12 +8,22 @@ export class TtlStore<T> {
 
   constructor(
     private readonly ttlMs: number,
-    private readonly now: () => number = Date.now
+    private readonly now: () => number = Date.now,
+    private readonly maxEntries = Infinity
   ) {}
 
-  set(key: string, value: T): void {
+  set(key: string, value: T, ttlMs = this.ttlMs): void {
     this.sweep();
-    this.entries.set(key, { value, expiresAt: this.now() + this.ttlMs });
+    this.entries.delete(key);
+    this.entries.set(key, { value, expiresAt: this.now() + ttlMs });
+
+    for (const oldest of this.entries.keys()) {
+      if (this.entries.size <= this.maxEntries) {
+        break;
+      }
+
+      this.entries.delete(oldest);
+    }
   }
 
   get(key: string): T | undefined {
