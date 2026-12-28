@@ -7,7 +7,11 @@ import type { FlowSchema, IrSurfaceTool } from '@decodo/sdk-ts';
 import { AUTH_TYPE } from '../../auth';
 import type { AuthCredential } from '../../auth';
 import { TOOLSET } from '../../constants';
-import { ScrapeResultError, ScraperApiClient } from '../../clients/scraper-api-client';
+import {
+  API_KEY_REQUIRED_MESSAGE,
+  ScrapeResultError,
+  ScraperApiClient,
+} from '../../clients/scraper-api-client';
 import { registerSurfaceTools } from '../surface-tools';
 
 type Handler = (input: Record<string, unknown>, extra?: unknown) => Promise<{ content: unknown[] }>;
@@ -871,5 +875,158 @@ describe('scrape_as_markdown asks the API for Markdown', () => {
       { type: 'text', text: '# Title\n\na a' },
     ]);
     expect(runSurfaceTool).toHaveBeenCalledWith(expect.objectContaining({ args: { url: URL } }));
+  });
+});
+
+describe('the task tools of an async only target', () => {
+  const realFetch = global.fetch;
+  const fetchMock = jest.fn();
+  const token: AuthCredential = { type: AUTH_TYPE.TOKEN, value: 'dGVzdDp0ZXN0' };
+  const json = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { 'content-type': 'application/json' },
+    });
+  const text = (value: unknown) => [{ type: 'text', text: JSON.stringify(value) }];
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    global.fetch = fetchMock as unknown as typeof fetch;
+  });
+
+  afterAll(() => {
+    global.fetch = realFetch;
+  });
+
+  const registerTaskTools = (auth: AuthCredential = apiKey) => {
+    const handlers = new Map<string, Handler>();
+    const configs = new Map<string, { inputSchema: z.AnyZodObject }>();
+
+    registerSurfaceTools({
+      server: {
+        registerTool: (name: string, config: { inputSchema: z.AnyZodObject }, h: Handler) => {
+          handlers.set(name, h);
+          configs.set(name, config);
+        },
+      } as never,
+      sapiClient: new ScraperApiClient({ schema, delayMs: 0 }),
+      auth,
+      schema,
+      tools: surface,
+      toolsets: [TOOLSET.AI],
+    });
+
+    return { handlers, configs };
+  };
+
+  it('lists the start tool next to the task tools in one toolset, taking a prompt or a task id', () => {
+    const { handlers, configs } = registerTaskTools();
+
+    expect([...handlers.keys()]).toEqual(['bing_ai_mode', 'task_status', 'task_results']);
+    expect(Object.keys(configs.get('bing_ai_mode')!.inputSchema.shape)).toEqual(['prompt', 'geo']);
+    expect(Object.keys(configs.get('task_status')!.inputSchema.shape)).toEqual(['id']);
+    expect(Object.keys(configs.get('task_results')!.inputSchema.shape)).toEqual(['id']);
+  });
+
+  it('queues the prompt as a task, then reads its status and its answer without the raw stream', async () => {
+    fetchMock.mockImplementation((url: string) => {
+      if (url.endsWith('/v1/task/t1/results')) {
+        return Promise.resolve(
+          json({
+            results: [
+              {
+                content: { response_text: 'hi', raw_response: ['x'], markdown_json: [{}] },
+                status_code: 200,
+                task_id: 't1',
+              },
+            ],
+          })
+        );
+      }
+
+      return Promise.resolve(
+        json({ id: 't1', status: url.endsWith('/v1/task/t1') ? 'done' : 'pending' })
+      );
+    });
+    const { handlers } = registerTaskTools();
+
+    const started = await handlers.get('bing_ai_mode')!({ prompt: 'hello' });
+    const status = await handlers.get('task_status')!({ id: 't1' });
+    const results = await handlers.get('task_results')!({ id: 't1' });
+    const [startUrl, startInit] = fetchMock.mock.calls[0];
+
+    expect(startUrl).toMatch(/\/v1\/task$/);
+    expect(startInit.method).toBe('POST');
+    expect(JSON.parse(startInit.body)).toEqual({
+      prompt: 'hello',
+      target: 'bing_ai_mode',
+      parse: true,
+    });
+    expect(started.content).toEqual(text({ id: 't1', status: 'pending' }));
+    expect(status.content).toEqual(text({ id: 't1', status: 'done' }));
+    expect(results.content).toEqual(text({ response_text: 'hi' }));
+  });
+
+  it('cuts a result above the reply size limit and says so', async () => {
+    fetchMock.mockImplementation(() =>
+      Promise.resolve(json({ results: [{ content: 'x'.repeat(50_000), status_code: 200 }] }))
+    );
+    const { handlers } = registerTaskTools();
+
+    const reply = await handlers.get('task_results')!({ id: 't1' });
+
+    expect(reply.content).toEqual([
+      { type: 'text', text: 'Truncated to fit the reply size limit.' },
+      { type: 'text', text: 'x'.repeat(45_000) },
+    ]);
+  });
+
+  it('tells the agent to check the status when the task has no result yet', async () => {
+    fetchMock.mockImplementation(() => Promise.resolve(new Response(null, { status: 204 })));
+    const { handlers } = registerTaskTools();
+
+    const reply = await handlers.get('task_results')!({ id: 't1' });
+
+    expect(reply).toEqual({
+      isError: true,
+      content: [
+        {
+          type: 'text',
+          text: expect.stringContaining('Call task_status until status is no longer "pending"'),
+        },
+      ],
+    });
+  });
+
+  it('gives the reason the API reported for a failed task', async () => {
+    fetchMock.mockImplementation(() =>
+      Promise.resolve(
+        json({
+          results: [{ content: '', status_code: 613, help: 'Unsupported target: "bing_ai_mode".' }],
+        })
+      )
+    );
+    const { handlers } = registerTaskTools();
+
+    await expect(handlers.get('task_results')!({ id: 't1' })).rejects.toThrow(
+      'Scraper API request failed (613): Unsupported target: "bing_ai_mode".'
+    );
+  });
+
+  it('does not queue the prompt twice when the API fails to answer', async () => {
+    fetchMock.mockImplementation(() => Promise.resolve(json({ message: 'Unavailable' }, 503)));
+    const { handlers } = registerTaskTools();
+
+    await expect(handlers.get('bing_ai_mode')!({ prompt: 'hello' })).rejects.toThrow('503');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks a basic token user for an API key without calling the API', async () => {
+    const { handlers } = registerTaskTools(token);
+
+    await expect(handlers.get('bing_ai_mode')!({ prompt: 'hello' })).rejects.toThrow(
+      API_KEY_REQUIRED_MESSAGE
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

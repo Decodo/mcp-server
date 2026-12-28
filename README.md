@@ -280,7 +280,7 @@ When no toolsets are specified, all tools are registered. The hosted server list
 | `search`       | `search`, `google_search`, `google_travel_hotels`                                                                                                                                              |
 | `ecommerce`    | `amazon_search`, `amazon_product`, `amazon_pricing`, `amazon_sellers`, `amazon_bestsellers`, `walmart_search`, `walmart_product`, `target_search`, `tiktok_shop_search`, `tiktok_shop_product` |
 | `social_media` | `youtube_metadata`, `youtube_channel`, `youtube_subtitles`                                                                                                                                     |
-| `ai`           | `google_ai_mode`                                                                                                                                                                               |
+| `ai`           | `google_ai_mode`, `bing_ai_mode`, `task_status`, `task_results`                                                                                                                                |
 
 ### Local server and Docker
 
@@ -335,6 +335,16 @@ The server exposes the following tools:
 | `youtube_search`       | Search YouTube videos.                                                                     | Search YouTube for "How to care for chinchillas".                              |
 | `bing_search`          | Scrapes Bing Search results.                                                               | Search Bing for laptop reviews.                                                |
 | `chatgpt`              | Sends a single prompt to ChatGPT and returns its answer (no conversation history).         | Ask ChatGPT to explain quantum computing in simple terms.                      |
+| `bing_ai_mode`         | Starts a Bing AI Mode prompt as a task and returns its id without waiting. API key only.   | Ask Bing AI Mode: What are the top three dog breeds?                           |
+| `task_status`          | Reports whether a task is pending, done or faulted. API key only.                          | Is my Bing AI Mode task finished yet?                                          |
+| `task_results`         | Returns the result of a finished task, such as a Bing AI Mode answer. API key only.        | Show me the answer from my Bing AI Mode task.                                  |
+
+### Async tools
+
+`bing_ai_mode` has no real-time mode, so it starts a task and returns the task id right away.
+`task_status` reports whether the task is `pending`, `done` or `faulted`, and `task_results` returns
+the answer once it is `done`. Both take any task id, not only one from `bing_ai_mode`. A task that
+failed is returned as a tool error, with the reason when the API gives one.
 
 ### Empty and blocked pages
 
@@ -361,7 +371,7 @@ following parameters are inferred from user prompts:
 | `locale`                                                                 | Sets the locale of the request.                                                                                                                                                                            |
 | `main_content`                                                           | Returns only the main content of the page, without navigation, headers, footers and ads (`scrape_as_markdown` only, on by default). Set to `false` to get the whole page.                                  |
 | `tokenLimit`                                                             | Maximum number of characters to return (default 45000). Useful if the context window is small.                                                                                                             |
-| `prompt`                                                                 | Prompt to send to `chatgpt`.                                                                                                                                                                               |
+| `prompt`                                                                 | Prompt to send to `chatgpt` or `bing_ai_mode`.                                                                                                                                                             |
 | `search`                                                                 | Activates ChatGPT's web search functionality (`chatgpt` only).                                                                                                                                             |
 | `xhr`                                                                    | When true, includes XHR or fetch responses in the scrape result where supported (e.g. `tiktok_post`).                                                                                                      |
 | `device_type`                                                            | Device type to emulate (`desktop`, `mobile`, `tablet`). Parsed targets are stricter: Amazon tools are desktop-only so they omit it, and `bing_search`/`google_ai_mode` accept `desktop` and `mobile` only. |
@@ -373,6 +383,7 @@ following parameters are inferred from user prompts:
 | `limit`                                                                  | Maximum number of results to return (e.g., YouTube channel videos).                                                                                                                                        |
 | `language_code`                                                          | Language code for subtitles (e.g., `en`, `es`).                                                                                                                                                            |
 | `crawl_id`                                                               | Crawl id returned by `crawl_start`, for `crawl_status`, `crawl_results` and `crawl_cancel`.                                                                                                                |
+| `id`                                                                     | Task id returned by `bing_ai_mode`, for `task_status` and `task_results`.                                                                                                                                  |
 | `max_depth`, `sitemap`, `domain_filter`, `select_paths`, `exclude_paths` | How far `map` and `crawl_start` follow links and which URLs they keep.                                                                                                                                     |
 
 ## Examples
