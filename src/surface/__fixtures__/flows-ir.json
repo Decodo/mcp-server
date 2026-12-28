@@ -207,6 +207,34 @@
             "required": ["target"],
             "additionalProperties": false
           }
+        },
+        "bing_ai_mode": {
+          "group": "AI Tools",
+          "response_format": "json",
+          "async_only": true,
+          "parameter_schema": {
+            "type": "object",
+            "properties": {
+              "target": {
+                "const": "bing_ai_mode"
+              },
+              "prompt": {
+                "type": "string",
+                "maxLength": 8192
+              },
+              "parse": {
+                "type": "boolean"
+              },
+              "geo": {
+                "type": "string"
+              },
+              "callback_url": {
+                "type": "string"
+              }
+            },
+            "required": ["target"],
+            "additionalProperties": false
+          }
         }
       }
     }
@@ -1120,6 +1148,65 @@
               }
             ],
             "from": "results.0.content"
+          }
+        },
+        {
+          "name": "bing_ai_mode",
+          "title": "Bing AI Mode",
+          "description": "Send one prompt to Bing AI Mode and return the task id without waiting. Poll task_status until status is no longer \"pending\", then call task_results.",
+          "group": "ai",
+          "flow": "task",
+          "step": "start",
+          "target": "bing_ai_mode",
+          "fields": ["prompt", "geo"],
+          "required": ["prompt"],
+          "fixed": {
+            "target": "bing_ai_mode",
+            "parse": true
+          },
+          "descriptions": {
+            "prompt": "Prompt to send to Bing AI Mode",
+            "geo": "Geolocation of the desired request, expressed as a country name"
+          }
+        },
+        {
+          "name": "task_status",
+          "title": "Task Status",
+          "description": "Report the status of a task started with a tool that returns a task id, such as bing_ai_mode.",
+          "group": "ai",
+          "flow": "task",
+          "step": "status",
+          "descriptions": {
+            "id": "Task id returned by the tool that started the task"
+          }
+        },
+        {
+          "name": "task_results",
+          "title": "Task Results",
+          "description": "Return the result of a task started with a tool that returns a task id, such as bing_ai_mode.",
+          "group": "ai",
+          "flow": "task",
+          "step": "results",
+          "descriptions": {
+            "id": "Task id returned by the tool that started the task"
+          },
+          "result": {
+            "failures": [
+              {
+                "path": "results.0.status_code",
+                "atLeast": 400,
+                "retryable": false,
+                "message": "results.0.help"
+              }
+            ],
+            "from": "results.0.content",
+            "omit": ["raw_response", "markdown_json"],
+            "hints": {
+              "empty_response": "The task has no result yet. Call task_status until status is no longer \"pending\", then call task_results again."
+            }
+          },
+          "limits": {
+            "maxResultChars": 45000
           }
         }
       ]
