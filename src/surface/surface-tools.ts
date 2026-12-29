@@ -46,6 +46,8 @@ type Extension = {
 
 const MARKDOWN_CHARS = 45_000;
 
+const BASE64_PNG_SIGNATURE = 'iVBORw0KGgo';
+
 const text = (value: string): Content[] => [{ type: 'text', text: value }];
 
 const json = (data: unknown): Content[] => text(JSON.stringify(data));
@@ -311,16 +313,28 @@ const capReply = (tool: IrSurfaceTool, content: Content[]): Content[] => {
 
 const returnsImage = (tool: IrSurfaceTool): boolean => tool.fixed?.headless === 'png';
 
-const presentAsIs = (tool: IrSurfaceTool, data: unknown): Content[] => {
-  if (returnsImage(tool) && typeof data === 'string') {
-    return [{ type: 'image', data, mimeType: 'image/png' }];
+const presentImage = (data: unknown): Reply =>
+  typeof data === 'string' && data.startsWith(BASE64_PNG_SIGNATURE)
+    ? { content: [{ type: 'image', data, mimeType: 'image/png' }] }
+    : {
+        isError: true,
+        content: text(
+          'The API did not return a screenshot. Retry once. If it fails again, use scrape_as_markdown to read the page content instead.'
+        ),
+      };
+
+const presentAsIs = (tool: IrSurfaceTool, data: unknown): Reply => {
+  if (returnsImage(tool)) {
+    return presentImage(data);
   }
 
   const { text: shown, truncated } = limitResult(tool.limits, data);
 
-  return truncated
-    ? [...text('Truncated to fit the reply size limit.'), ...text(shown)]
-    : text(shown);
+  return {
+    content: truncated
+      ? [...text('Truncated to fit the reply size limit.'), ...text(shown)]
+      : text(shown),
+  };
 };
 
 const annotationsOf = (schema: FlowSchema, tool: IrSurfaceTool): ToolAnnotations => ({
@@ -457,7 +471,7 @@ const registerTool = ({
       }
 
       if (!extension.present) {
-        return { content: presentAsIs(tool, reply.data) };
+        return presentAsIs(tool, reply.data);
       }
 
       const presented = extension.present(reply.data, input, tool, reply.siteStatus);

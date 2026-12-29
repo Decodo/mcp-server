@@ -522,7 +522,33 @@ describe('tools without an extension', () => {
 
     const reply = await handler({ url: 'https://example.com' });
 
-    expect(reply.content).toEqual([{ type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' }]);
+    expect(reply).toEqual({
+      content: [{ type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' }],
+    });
+  });
+
+  it.each([
+    ['HTML', htmlPage(PARAGRAPH)],
+    ['an empty string', ''],
+    ['an object', { page: htmlPage(PARAGRAPH) }],
+  ])('reports an error when a screenshot comes back as %s', async (_, data) => {
+    const { handler, runSurfaceTool } = registerOne(
+      surface.find(tool => tool.name === 'screenshot')!
+    );
+    runSurfaceTool.mockResolvedValue(apiReply(data));
+
+    const reply = await handler({ url: 'https://example.com' });
+
+    expect(reply).toEqual({
+      isError: true,
+      content: [
+        {
+          type: 'text',
+          text: 'The API did not return a screenshot. Retry once. If it fails again, use scrape_as_markdown to read the page content instead.',
+        },
+      ],
+    });
+    expect(runSurfaceTool).toHaveBeenCalledTimes(1);
   });
 });
 
