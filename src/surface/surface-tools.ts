@@ -318,7 +318,9 @@ const presentImage = (data: unknown): Reply =>
     ? { content: [{ type: 'image', data, mimeType: 'image/png' }] }
     : {
         isError: true,
-        content: text('The API did not return a screenshot. Call again to retry.'),
+        content: text(
+          'The API did not return a screenshot. Retry once. If it fails again, use scrape_as_markdown to read the page content instead.'
+        ),
       };
 
 const presentAsIs = (tool: IrSurfaceTool, data: unknown): Reply => {

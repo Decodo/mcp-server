@@ -542,7 +542,10 @@ describe('tools without an extension', () => {
     expect(reply).toEqual({
       isError: true,
       content: [
-        { type: 'text', text: 'The API did not return a screenshot. Call again to retry.' },
+        {
+          type: 'text',
+          text: 'The API did not return a screenshot. Retry once. If it fails again, use scrape_as_markdown to read the page content instead.',
+        },
       ],
     });
     expect(runSurfaceTool).toHaveBeenCalledTimes(1);
