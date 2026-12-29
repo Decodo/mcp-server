@@ -148,7 +148,8 @@ export const createApp = ({
 
   for (const path of [MCP_PATH, CLAUDE_PATH, AI_PATH]) {
     app.get(path, (_req, res) => {
-      res.status(200).send(`server up, use POST ${path} to see available tools`);
+      res.set('Allow', 'POST');
+      res.status(405).send(`Method Not Allowed, use POST ${path}`);
     });
   }
 
