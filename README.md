@@ -150,6 +150,30 @@ The local server reads `DECODO_API_KEY` first. `SCRAPER_API_TOKEN` also works, w
 3.  Add the same configuration as above.
 4.  Save and restart Windsurf.
 
+### Cline
+
+1. Open `~/.cline/data/settings/cline_mcp_settings.json`. In the VS Code extension: Customize → MCP
+   → Edit Configuration.
+2. Add the server. Keep `"type": "streamableHttp"`: without it Cline tries legacy SSE and cannot
+   connect.
+
+```
+{
+  "mcpServers": {
+    "decodo": {
+      "type": "streamableHttp",
+      "url": "https://mcp.decodo.com/mcp",
+      "headers": {
+        "Authorization": "Bearer <api_key>"
+      }
+    }
+  }
+}
+```
+
+3. Save. To sign in with your Decodo account instead of an API key, leave out `headers` and click
+   Authenticate on the server in Customize → MCP (Cline CLI: `cline mcp` → Authorize OAuth).
+
 ### eve (Vercel)
 
 1.  In your [eve](https://eve.dev) agent project, run `eve add connection/decodo`, or create
